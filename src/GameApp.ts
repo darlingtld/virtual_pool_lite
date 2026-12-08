@@ -2,6 +2,7 @@ import type {
   AIDifficulty,
   AimAssistLevel,
   BallState,
+  CameraMode,
   CueStrike,
   CueType,
   GameMode,
@@ -122,10 +123,12 @@ export class GameApp {
   private engine!: RuleEngine;
   private world!: PhysicsWorld;
 
-  private phase: GamePhase = 'AIMING';
+  private phase: GamePhase = 'LOBBY';
   private phaseBeforeMenu: GamePhase = 'AIMING';
+  private hasActiveSession = false;
+  private cameThroughLobby = false;
+  private cameraBeforeLobby: { mode: CameraMode; aimYaw: number } = { mode: 'aim', aimYaw: 0 };
   private isBreakShotFlag = true;
-
   private cuePlacementX = -0.75;
   private cuePlacementZ = 0;
   private cuePlacementValid = true;
@@ -197,6 +200,7 @@ export class GameApp {
     this.lounge.scene.add(this.aimAssist.group);
 
     this.hud = new HudOverlay(hudRoot, {
+      onOpenLobby: () => this.openLobby(),
       onOpenMenu: () => this.openMenu('match'),
       onOpenSetupsModal: () => this.openSetupsModal(),
       onOpenDrillsModal: () => this.openMenu('drills'),
@@ -240,14 +244,40 @@ export class GameApp {
     this.modal = new MenuModal(modalRoot, {
       onApplySettings: (next, restart) => {
         if (restart) {
+          this.hasActiveSession = true;
+          this.cameThroughLobby = false;
+          this.hud.setVisible(true);
           this.sessionKind = 'match';
           this.activeDrill = null;
           this.drillRun = null;
+          this.engine = this.createEngineForMode(next.mode);
           this.raceMatch = createRaceMatch(next.raceTo, next.breakFormat, null, 0);
           this.liveMetrics = createLiveMatchMetrics();
         }
         this.applySettings(next, restart);
       },
+      onStartQuickMatch: (next) => this.startQuickMatch(next),
+      onPreviewLobbyMode: (mode, language) => {
+        if (this.settings.language !== language) {
+          this.settings.language = language;
+          this.saveSettings();
+        }
+        this.previewLobbyMode(mode);
+      },
+      onOpenLobby: () => this.openLobby(),
+      onOpenMenuTab: (tab, draft) => {
+        if (!this.hasActiveSession) {
+          this.settings = { ...this.settings, ...draft };
+          this.sound.setEnabled(this.settings.soundEnabled);
+          this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
+          this.saveSettings();
+        } else if (draft.language !== this.settings.language) {
+          this.settings.language = draft.language;
+          this.saveSettings();
+        }
+        this.openMenu(tab);
+      },
+      onResumeLobby: () => this.resumeFromLobby(),
       onStartCareerStop: (stopId, next) => this.startCareerStop(stopId, next),
       onStartPractice: (next) => this.startPractice(next),
       onStartDrill: (drillId, next) => this.startDrill(drillId, next),
@@ -288,12 +318,17 @@ export class GameApp {
     this.controller = new CueController(this.lounge.renderer.domElement, {
       canInteract: () => this.canHumanInteract(),
       canLookAround: () =>
+        this.phase !== 'LOBBY' &&
         this.phase !== 'MENU' &&
         this.phase !== 'DECISION' &&
         this.phase !== 'FRAME_OVER' &&
         this.phase !== 'BALL_IN_HAND' &&
         this.phase !== 'LAYOUT_EDIT',
-      canZoom: () => this.phase !== 'MENU' && this.phase !== 'DECISION' && this.phase !== 'FRAME_OVER',
+      canZoom: () =>
+        this.phase !== 'LOBBY' &&
+        this.phase !== 'MENU' &&
+        this.phase !== 'DECISION' &&
+        this.phase !== 'FRAME_OVER',
       isBallInHand: () => this.phase === 'BALL_IN_HAND',
       isLayoutEditing: () => this.phase === 'LAYOUT_EDIT',
       isAimCameraActive: () => this.cameraRig.mode === 'aim',
@@ -322,8 +357,14 @@ export class GameApp {
       onToggleAimAssist: () => this.cycleAimAssist(),
       onToggleStrokeMode: () => this.toggleStrokeMode(),
       onToggleMenu: () => {
-        if (this.phase === 'MENU') this.resumeFromMenu();
-        else this.openMenu('match');
+        if (this.phase === 'LOBBY') {
+          if (this.hasActiveSession) this.resumeFromLobby();
+        } else if (this.phase === 'MENU') {
+          if (this.hasActiveSession) this.resumeFromMenu();
+          else this.openLobby();
+        } else if (this.phase !== 'DECISION' && this.phase !== 'FRAME_OVER') {
+          this.openMenu('match');
+        }
       },
       onToggleRulesHelp: () => this.hud.toggleRulesDrawer(),
       onNominateSnookerColor: (num) => this.engine.setNominatedColor(num),
@@ -345,9 +386,9 @@ export class GameApp {
       this.lounge.resize(window.innerWidth, window.innerHeight);
     });
 
-    this.initMode(this.settings.mode);
+    this.previewLobbyMode(this.settings.mode);
+    this.openLobby();
     this.startLoop();
-
     // Expose clean test/debug inspection hook on window for automated verification
     (window as unknown as Record<string, unknown>).__leaffishApp = this;
   }
@@ -432,6 +473,9 @@ export class GameApp {
 
   public startNewFrame(): void {
     if (this.phase === 'REPLAYING') this.exitReplay();
+    this.hasActiveSession = true;
+    this.cameThroughLobby = false;
+    this.hud.setVisible(true);
     this.modal.hide();
     this.manualPocketCall = null;
     this.predictedPocketCall = null;
@@ -478,6 +522,8 @@ export class GameApp {
 
   public getPublicState(): {
     mode: GameMode;
+    sessionKind: SessionKind;
+    hasActiveSession: boolean;
     phase: GamePhase;
     strokeMode: GameSettings['strokeMode'];
     aimAssist: AimAssistLevel;
@@ -487,6 +533,8 @@ export class GameApp {
   } {
     return {
       mode: this.settings.mode,
+      sessionKind: this.sessionKind,
+      hasActiveSession: this.hasActiveSession,
       phase: this.phase,
       strokeMode: this.settings.strokeMode,
       aimAssist: this.settings.aimAssist,
@@ -532,12 +580,111 @@ export class GameApp {
     }
   }
 
+  private previewLobbyMode(mode: GameMode): void {
+    if (this.hasActiveSession) return;
+    this.settings.mode = mode;
+    this.saveSettings();
+    this.engine = this.createEngineForMode(mode);
+    const spec = this.getActiveTableSpec();
+    this.world = new PhysicsWorld(spec);
+    this.lounge.rebuildTable(spec, this.settings.feltTheme);
+    const balls = this.engine.startNewFrame(0);
+    this.world.reset(balls);
+    this.lounge.syncBalls(this.world.balls, this.world.spec);
+    const cue = this.world.getCueBall();
+    if (cue) {
+      this.lounge.cueStick.updatePose({
+        visible: false,
+        ballX: cue.x,
+        ballY: cue.y,
+        ballZ: cue.z,
+        ballRadius: spec.ballRadius,
+        yaw: 0,
+        elevationDeg: 3.5,
+        tipX: 0,
+        tipY: 0,
+        pullback: 0,
+      });
+    }
+    this.cameraRig.walkDistance = spec.mode === 'snooker' ? 3.35 : 2.55;
+  }
+
+  public openLobby(): void {
+    if (this.phase === 'LOBBY' && this.modal.isOpen()) return;
+    if (this.phase === 'REPLAYING') this.exitReplay();
+    if (this.phase === 'FRAME_OVER') {
+      this.hasActiveSession = false;
+      this.previewLobbyMode(this.settings.mode);
+    } else if (this.phase !== 'MENU' && this.phase !== 'LOBBY' && this.hasActiveSession) {
+      this.phaseBeforeMenu = this.phase;
+      this.cameraBeforeLobby = {
+        mode: this.cameraRig.mode,
+        aimYaw: this.controller.state.yaw,
+      };
+    } else if (this.phase === 'MENU' && !this.cameThroughLobby && this.hasActiveSession) {
+      this.cameraBeforeLobby = {
+        mode: this.cameraRig.mode,
+        aimYaw: this.controller.state.yaw,
+      };
+    }
+
+    this.phase = 'LOBBY';
+    this.cameThroughLobby = true;
+    this.controller.cancelStroke();
+    this.controller.releaseLock();
+    this.hud.setVisible(false);
+    const prevWalkYaw = this.cameraRig.walkYaw;
+    this.cameraRig.setMode('walk', this.world.spec, this.world.getCueBall(), prevWalkYaw);
+    this.cameraRig.walkPitchDeg = 28;
+    this.cameraRig.walkDistance = this.world.spec.mode === 'snooker' ? 3.35 : 2.55;
+    this.modal.showLobby(this.settings, this.stats, this.hasActiveSession, {
+      drillStars: this.practiceManager.getAllDrillStars(),
+      clearedCareerStops: this.careerTour.getProgress().clearedStopIds,
+    });
+  }
+
+  public resumeFromLobby(): void {
+    if (!this.hasActiveSession) return;
+    this.modal.hide();
+    this.hud.setVisible(true);
+    this.cameThroughLobby = false;
+    this.phase = this.phaseBeforeMenu;
+    if (this.phase === 'LAYOUT_EDIT') {
+      this.cameraRig.setMode('overhead', this.world.spec, this.world.getCueBall(), this.cameraBeforeLobby.aimYaw);
+    } else if (this.cameraBeforeLobby.mode === 'aim') {
+      this.cameraRig.snapToAim(this.world.getCueBall(), this.cameraBeforeLobby.aimYaw, this.world.spec);
+    } else {
+      this.cameraRig.setMode(
+        this.cameraBeforeLobby.mode,
+        this.world.spec,
+        this.world.getCueBall(),
+        this.cameraBeforeLobby.aimYaw
+      );
+    }
+    this.syncHudNow();
+  }
+
+  public startQuickMatch(next: GameSettings): void {
+    this.hasActiveSession = true;
+    this.cameThroughLobby = false;
+    this.hud.setVisible(true);
+    this.sessionKind = 'match';
+    this.activeDrill = null;
+    this.drillRun = null;
+    this.engine = this.createEngineForMode(next.mode);
+    this.raceMatch = createRaceMatch(next.raceTo, next.breakFormat, null, 0);
+    this.liveMetrics = createLiveMatchMetrics();
+    this.applySettings(next, true);
+  }
+
   private openMenu(initialTab: MenuTab = 'match'): void {
     if (this.phase === 'MENU') return;
-    this.phaseBeforeMenu = this.phase;
+    if (this.phase !== 'LOBBY') {
+      this.phaseBeforeMenu = this.phase;
+    }
     this.phase = 'MENU';
     this.controller.releaseLock();
-    this.modal.showMenu(this.settings, this.stats, true, {
+    this.modal.showMenu(this.settings, this.stats, this.hasActiveSession, {
       initialTab,
       drillStars: this.practiceManager.getAllDrillStars(),
       savedSetups: this.practiceManager.getSavedSetups(),
@@ -561,9 +708,13 @@ export class GameApp {
       feltTheme: stop.feltTheme,
       shotClockEnabled: stop.shotClock,
     };
+    this.hasActiveSession = true;
+    this.cameThroughLobby = false;
+    this.hud.setVisible(true);
     this.sessionKind = 'match';
     this.activeDrill = null;
     this.drillRun = null;
+    this.engine = this.createEngineForMode(stop.mode);
     this.raceMatch = createRaceMatch(stop.raceTo, stop.breakFormat, stop.id, 0);
     this.liveMetrics = createLiveMatchMetrics();
     this.applySettings(next, true);
@@ -625,7 +776,7 @@ export class GameApp {
     this.applyTurnDecision(decision);
   }
   private openSetupsModal(): void {
-    if (this.phase === 'MENU') return;
+    if (this.phase === 'MENU' || this.phase === 'LOBBY') return;
     this.phaseBeforeMenu = this.phase;
     this.phase = 'MENU';
     this.controller.releaseLock();
@@ -656,11 +807,13 @@ export class GameApp {
     this.sound.setEnabled(this.settings.soundEnabled);
     this.saveSettings();
 
+    this.hasActiveSession = true;
+    this.cameThroughLobby = false;
+    this.hud.setVisible(true);
     this.sessionKind = 'drill';
     this.activeDrill = drill;
     this.practiceManager.clearUndo();
     this.lastShotRecord = null;
-
     const spec = this.getActiveTableSpec();
     this.engine = this.createEngineForMode(drill.mode);
     this.world = new PhysicsWorld(spec);
@@ -699,6 +852,9 @@ export class GameApp {
   }
 
   private loadSavedSetup(setup: SavedTableSetup): void {
+    this.hasActiveSession = true;
+    this.cameThroughLobby = false;
+    this.hud.setVisible(true);
     this.sessionKind = 'practice';
     this.activeDrill = null;
     this.drillRun = null;
@@ -734,7 +890,7 @@ export class GameApp {
 
   private undoPracticeShot(): void {
     if (this.sessionKind === 'match') return;
-    if (this.phase === 'SIMULATING' || this.phase === 'REPLAYING' || this.phase === 'MENU') return;
+    if (this.phase === 'SIMULATING' || this.phase === 'REPLAYING' || this.phase === 'MENU' || this.phase === 'LOBBY') return;
     const snap = this.practiceManager.popUndo();
     if (!snap) return;
     this.world.reset(snap.balls);
@@ -845,6 +1001,14 @@ export class GameApp {
   }
 
   private resumeFromMenu(): void {
+    if (!this.hasActiveSession) {
+      this.openLobby();
+      return;
+    }
+    if (this.cameThroughLobby) {
+      this.resumeFromLobby();
+      return;
+    }
     this.modal.hide();
     if (this.phase === 'MENU') {
       this.phase = this.phaseBeforeMenu;
@@ -857,6 +1021,7 @@ export class GameApp {
   }
   private canHumanInteract(): boolean {
     if (
+      this.phase === 'LOBBY' ||
       this.phase === 'MENU' ||
       this.phase === 'SIMULATING' ||
       this.phase === 'REPLAYING' ||
@@ -988,7 +1153,7 @@ export class GameApp {
       this.exitReplay();
       return;
     }
-    if (!this.lastShotRecord || this.phase === 'SIMULATING' || this.phase === 'MENU') return;
+    if (!this.lastShotRecord || this.phase === 'SIMULATING' || this.phase === 'MENU' || this.phase === 'LOBBY') return;
     this.liveBallsBackup = this.world.balls.map((b) => ({ ...b }));
     this.phase = 'REPLAYING';
     this.replayPaused = false;
@@ -1680,11 +1845,13 @@ export class GameApp {
   }
 
   private updateFrame(dt: number): void {
+    if (this.phase === 'LOBBY') {
+      this.cameraRig.walkYaw += dt * 0.14;
+    }
     this.controller.updateCameraZoomKeys(dt);
     if (this.phase === 'AIMING' || this.phase === 'STROKE') {
       this.controller.update(dt);
     }
-    // Opt-in 45s Shot Clock counts strictly during human AIMING (paused during STROKE, SIMULATING, REPLAYING, MENU, DECISION, AI)
     const isClockCounting =
       this.sessionKind === 'match' &&
       this.phase === 'AIMING' &&
@@ -1910,16 +2077,18 @@ export class GameApp {
     this.cameraRig.update(dt, this.lounge.camera, this.world.spec, cue, this.controller.state.yaw);
     this.lounge.render();
 
-    // Sync lightweight HUD updates
-    const aiLabel = AI_LABELS[this.settings.aiDifficulty];
-    this.hud.update(
-      hud,
-      this.settings,
-      this.controller.state,
-      aiLabel.zh,
-      aiLabel.en,
-      this.buildHudGuideContext(showAim, effectiveElev)
-    );
+    // Sync lightweight HUD updates (skipped while hidden in LOBBY)
+    if (this.phase !== 'LOBBY') {
+      const aiLabel = AI_LABELS[this.settings.aiDifficulty];
+      this.hud.update(
+        hud,
+        this.settings,
+        this.controller.state,
+        aiLabel.zh,
+        aiLabel.en,
+        this.buildHudGuideContext(showAim, effectiveElev)
+      );
+    }
   }
 
   public destroy(): void {

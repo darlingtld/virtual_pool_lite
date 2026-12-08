@@ -63,6 +63,7 @@ export interface HudGuideContext {
   } | null;
 }
 export interface HudCallbacks {
+  onOpenLobby: () => void;
   onOpenMenu: () => void;
   onOpenSetupsModal: () => void;
   onOpenDrillsModal: () => void;
@@ -135,6 +136,8 @@ export class HudOverlay {
   private powerPresetBtns: HTMLButtonElement[] = [];
   private strokeModeBtn!: HTMLButtonElement;
   private assistBtn!: HTMLButtonElement;
+  private lobbyBtn!: HTMLButtonElement;
+  private menuBtn!: HTMLButtonElement;
   private quickShotBtn!: HTMLButtonElement;
   private hintBarEl!: HTMLElement;
 
@@ -148,6 +151,7 @@ export class HudOverlay {
   private lastAssistText = '';
   private lastStrokeText = '';
   private lastQuickShotText = '';
+  private lastNavLang: Language | null = null;
   private lastPowerPct = -1;
   private lastPowerLimitPct = -1;
   private lastPowerReadout = '';
@@ -173,7 +177,8 @@ export class HudOverlay {
           <button class="hud-pill" id="hud-rules-btn" title="H / ?">? 规则</button>
           <button class="hud-pill" id="hud-assist-btn" title="T">T 辅助线</button>
           <button class="hud-pill" id="hud-stroke-btn" title="M">VP4 推拉</button>
-          <button class="hud-pill hud-pill-gold" id="hud-menu-btn" title="Esc">菜单 (Esc)</button>
+          <button class="hud-pill hud-pill-gold" id="hud-lobby-btn" title="切换游戏模式 / 返回大厅">模式大厅</button>
+          <button class="hud-pill" id="hud-menu-btn" title="Esc">设置 (Esc)</button>
         </div>
       </div>
 
@@ -255,10 +260,19 @@ export class HudOverlay {
     this.powerPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.pwr-chip'));
     this.strokeModeBtn = this.root.querySelector('#hud-stroke-btn')!;
     this.assistBtn = this.root.querySelector('#hud-assist-btn')!;
+    this.lobbyBtn = this.root.querySelector('#hud-lobby-btn')!;
+    this.menuBtn = this.root.querySelector('#hud-menu-btn')!;
     this.quickShotBtn = this.root.querySelector('#hud-quick-shot')!;
     this.hintBarEl = this.root.querySelector('#hud-hints')!;
 
-    this.root.querySelector('#hud-menu-btn')!.addEventListener('click', () => this.cb.onOpenMenu());
+    this.lobbyBtn.addEventListener('click', () => this.cb.onOpenLobby());
+    this.menuBtn.addEventListener('click', () => this.cb.onOpenMenu());
+    this.topBar.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.score-center')) {
+        this.cb.onOpenLobby();
+      }
+    });
     this.rulesBtn.addEventListener('click', () => this.cb.onToggleRulesHelp());
     this.root.querySelector('#hud-zoom-in')!.addEventListener('click', () => this.cb.onZoomStep(-1.4));
     this.root.querySelector('#hud-zoom-out')!.addEventListener('click', () => this.cb.onZoomStep(1.4));
@@ -322,12 +336,16 @@ export class HudOverlay {
     this.drawSpinBall(0, 0);
   }
 
+  public setVisible(visible: boolean): void {
+    this.root.classList.toggle('hidden', !visible);
+    if (!visible) this.toggleRulesDrawer(false);
+  }
+
   public toggleRulesDrawer(force?: boolean): void {
     this.rulesDrawerOpen = force !== undefined ? force : !this.rulesDrawerOpen;
     this.rulesDrawerEl.classList.toggle('hidden', !this.rulesDrawerOpen);
     this.rulesBtn.classList.toggle('active', this.rulesDrawerOpen);
   }
-
   public update(
     hud: HudSnapshot,
     settings: GameSettings,
@@ -412,7 +430,7 @@ export class HudOverlay {
         <div class="p-row"><span class="p-name">${p1Name}</span><span class="p-frames">(${p0Frames})</span></div>
         <div class="p-row"><span class="p-score">${hud.players[0].score}</span>${p0Sub}</div>
       </div>
-      <div class="score-center">
+      <div class="score-center" title="${isZh ? '点击切换游戏模式' : 'Click to switch game mode'}">
         <div class="mode-badge">${modeTitle}</div>
         ${raceBadge}
         ${centerMeta}
@@ -502,6 +520,12 @@ export class HudOverlay {
     if (strokeLabel !== this.lastStrokeText) {
       this.lastStrokeText = strokeLabel;
       this.strokeModeBtn.textContent = strokeLabel;
+    }
+    if (lang !== this.lastNavLang) {
+      this.lastNavLang = lang;
+      this.lobbyBtn.textContent = isZh ? '模式大厅' : 'Modes';
+      this.lobbyBtn.title = isZh ? '切换游戏模式 / 返回大厅' : 'Switch game mode / Open Mode Lobby';
+      this.menuBtn.textContent = isZh ? '设置 (Esc)' : 'Menu (Esc)';
     }
 
     const quickLabel = isZh ? '出杆' : 'Shoot';

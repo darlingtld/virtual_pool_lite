@@ -4,13 +4,12 @@
 
 ## 下载与安装 (macOS Apple Silicon)
 
-直接前往 [GitHub Releases (`v1.0.0`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.0.0) 下载安装包：
+直接前往 [GitHub Releases (`v1.1.0`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.1.0) 下载安装包：
 
-- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.0.0-macos-arm64.dmg`
+- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.1.0-macos-arm64.dmg`
   双击打开后，将 `LeaffishPool.app` 拖入右侧 `Applications` 文件夹即可。
-- **ZIP 便携压缩包**：`LeaffishPool-v1.0.0-macos-arm64.zip`
+- **ZIP 便携压缩包**：`LeaffishPool-v1.1.0-macos-arm64.zip`
   解压后即可直接运行 `LeaffishPool.app`。
-
 > **首次打开提示**：当前安装包采用本地 ad-hoc 签名，未经过 Apple 公证。如 macOS 提示"无法验证开发者"或"已损坏"，在终端运行一次以下命令移除下载隔离属性即可正常启动：
 >
 > ```bash
@@ -40,10 +39,10 @@
 - **看球与慢动作回放**：按 `G` 锁定或长按绕至目标球后看进袋线（`Tab` 切袋口、`N` 切球，瞄准角零漂移）；按 `P` 在独立物理沙盒中以 `0.125×–1×` 慢动作及 **袋口特写 Pocket-Cam** 复盘上一杆。
 
 ### 4. 练习沙盒、9 关专题训练与离线生涯巡回赛
+- **开局模式选择大厅与局内切模式**：启动默认进入 3D 胡桃木球房环绕预览大厅，支持一屏切换三大球台制式（中式八球 / 美式 9 球 / 斯诺克）并直进单人 AI 对战、本地双人同屏、离线生涯巡回赛、自由练习沙盒与 9 关专题训练；局内顶部栏、计分板与赛后结算均支持一键回到模式大厅。
 - **自由练习沙盒**：按 `L` 进入俯视拖拽摆球编辑器（左键拖球、右键移除/还原目标球），按 `U` 支持 **10 步快照撤回重打**，支持 20 槽自定义球型本地保存与紧凑 JSON 导出/导入。
 - **9 关专题训练 (Drills)**：覆盖直线定杆、经典切角、12 尺斯诺克长台、高低杆与加塞吃库走位（台呢渲染 3D 翠绿停球圈）、翻袋、跳球越障碍与斯诺克解球，无完整辅助线或在职业/硬核下通关可获 `★★★` 大师星。
 - **赛制、具名 AI 与生涯巡回**：支持抢 1/3/5/7/9 局与轮流/胜者开球，内置 4 位具名 AI（新手阿哲、球房老陈、职业林飒、大师顾衡）与快慢思考节奏，包含 4 站离线生涯巡回赛、45 秒出杆计时器（每局 1 次 `+30s` 延时）、对局统计总结与 8 项生涯成就。
-
 ## 快捷键速查
 
 | 按键 | 功能 |
@@ -74,15 +73,15 @@ bun install
 # 启动浏览器开发服
 bun run dev
 
-# 运行全套单元测试 (41 项物理/规则/AI/练习/赛制测试) 与类型检查
+# 运行全套单元测试 (44 项物理/规则/AI/练习/赛制/大厅测试) 与类型检查
 bun run test
 bun run typecheck
 
 # 构建并签名原生 macOS App (输出到 build/LeaffishPool.app)
-./scripts/build-mac-app.sh
+./scripts/build-mac-app.sh 1.1.0
 
 # 打包可分发的 macOS DMG 与 ZIP 安装包 (输出到 build/)
-./scripts/package-dmg.sh 1.0.0
+./scripts/package-dmg.sh 1.1.0
 ```
 
 ## 目录结构

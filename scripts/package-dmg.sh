@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-1.0.0}"
+VERSION="${1:-1.1.0}"
 APP_NAME="LeaffishPool"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
@@ -11,7 +11,7 @@ ZIP_NAME="${APP_NAME}-v${VERSION}-macos-arm64.zip"
 DMG_PATH="$BUILD_DIR/$DMG_NAME"
 ZIP_PATH="$BUILD_DIR/$ZIP_NAME"
 
-"$ROOT_DIR/scripts/build-mac-app.sh"
+"$ROOT_DIR/scripts/build-mac-app.sh" "$VERSION"
 
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT

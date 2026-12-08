@@ -277,6 +277,7 @@ export interface HudSnapshot {
 export type SessionKind = 'match' | 'practice' | 'drill';
 
 export type GamePhase =
+  | 'LOBBY'
   | 'MENU'
   | 'BALL_IN_HAND'
   | 'LAYOUT_EDIT'

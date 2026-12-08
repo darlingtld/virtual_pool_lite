@@ -24,11 +24,17 @@ import { CAREER_MILESTONES, getPotAccuracyPct } from '../match/MatchStats';
 import { clampAimAssistForPreset, REALISM_PRESETS } from '../physics/cueKit';
 import { CORE_DRILLS, type DrillDefinition } from '../practice/drills';
 import type { SavedTableSetup } from '../practice/PracticeManager';
+import { buildLobbySummary } from './lobbyModel';
 
 export type MenuTab = 'match' | 'career' | 'practice' | 'drills';
 
 export interface MenuCallbacks {
   onApplySettings: (next: GameSettings, restartFrame: boolean) => void;
+  onStartQuickMatch: (next: GameSettings) => void;
+  onPreviewLobbyMode: (mode: GameMode, language: Language) => void;
+  onOpenLobby: () => void;
+  onOpenMenuTab: (tab: MenuTab, draft: GameSettings) => void;
+  onResumeLobby: () => void;
   onStartCareerStop: (stopId: string, next: GameSettings) => void;
   onStartPractice: (next: GameSettings) => void;
   onStartDrill: (drillId: string, next: GameSettings) => void;
@@ -58,6 +64,313 @@ export class MenuModal {
 
   public isOpen(): boolean {
     return this.root.classList.contains('visible');
+  }
+
+  public showLobby(
+    settings: GameSettings,
+    stats: PlayerStats,
+    canResume: boolean,
+    opts?: {
+      drillStars?: Record<string, number>;
+      clearedCareerStops?: string[];
+    }
+  ): void {
+    const draft: GameSettings = { ...settings };
+    const drillStars = opts?.drillStars ?? {};
+    const clearedStops = opts?.clearedCareerStops ?? [];
+
+    const render = (): void => {
+      const zh = draft.language === 'zh';
+      const summary = buildLobbySummary(draft.mode, clearedStops, drillStars);
+      const modeLabel =
+        draft.mode === 'chinese8'
+          ? zh
+            ? '中式八球'
+            : 'Chinese 8-Ball'
+          : draft.mode === 'nineBall'
+            ? zh
+              ? '美式 9 球'
+              : 'American 9-Ball'
+            : zh
+              ? '斯诺克 12ft'
+              : 'Snooker 12ft';
+      const raceText =
+        draft.raceTo === 1 ? (zh ? '单局' : '1 Frame') : zh ? `抢 ${draft.raceTo} 局` : `Race to ${draft.raceTo}`;
+
+      this.root.classList.add('visible');
+      this.root.innerHTML = `
+        <div class="modal-backdrop lobby-backdrop">
+          <div class="modal-card lobby-card">
+            <div class="modal-header lobby-header">
+              <div>
+                <h1 class="brand-title">LeaffishPool</h1>
+                <p class="brand-sub">${
+                  zh
+                    ? '经典胡桃木私人球房 · 选择球台制式与玩法进入游戏'
+                    : 'Classic Walnut Lounge · Choose Table & Mode to Play'
+                }</p>
+              </div>
+              <div class="lobby-top-actions">
+                ${
+                  canResume
+                    ? `<button class="btn-secondary lobby-top-btn" id="lobby-resume">${zh ? '继续当前对局 (Esc)' : 'Resume (Esc)'}</button>`
+                    : ''
+                }
+                <button class="lang-toggle" id="lobby-settings">${zh ? '⚙ 高级设置' : '⚙ Settings'}</button>
+                <button class="lang-toggle" id="lobby-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
+              </div>
+            </div>
+
+            <div class="lobby-section-head">
+              <span class="sec-label">${zh ? '1. 选择球台与规则制式' : '1. Choose Table & Ruleset'}</span>
+              <span class="lobby-hint">${
+                canResume
+                  ? zh
+                    ? '新开局将应用所选制式，继续当前对局则保留原桌面'
+                    : 'New match uses selected table; Resume keeps active frame'
+                  : zh
+                    ? '点击制式可实时预览后方 3D 球桌'
+                    : 'Select a ruleset to preview the live 3D table'
+              }</span>
+            </div>
+            <div class="lobby-ruleset-bar">
+              <button class="lobby-ruleset-btn ${draft.mode === 'chinese8' ? 'active' : ''}" data-lobby-mode="chinese8">
+                <span class="lobby-ruleset-title">${zh ? '中式八球' : 'Chinese 8-Ball'}</span>
+                <span class="lobby-ruleset-sub">${zh ? '9 尺圆角窄袋 · 全色/花色 · 黑 8 指袋' : '9ft Tight Round · Solids/Stripes · Call 8'}</span>
+              </button>
+              <button class="lobby-ruleset-btn ${draft.mode === 'nineBall' ? 'active' : ''}" data-lobby-mode="nineBall">
+                <span class="lobby-ruleset-title">${zh ? '美式 9 球' : 'American 9-Ball'}</span>
+                <span class="lobby-ruleset-sub">${zh ? '9 尺斜角宽袋 · 最小号首碰 · Push Out' : '9ft Wide Cut · Lowest Ball · Push Out'}</span>
+              </button>
+              <button class="lobby-ruleset-btn ${draft.mode === 'snooker' ? 'active' : ''}" data-lobby-mode="snooker">
+                <span class="lobby-ruleset-title">${zh ? '斯诺克 15 红' : 'Snooker 12ft'}</span>
+                <span class="lobby-ruleset-sub">${zh ? '12 尺标准赛台 · 红彩交替 · 清彩争黑' : '12ft Match Table · 15 Reds · Colors'}</span>
+              </button>
+            </div>
+
+            <div class="lobby-section-head" style="margin-top:14px">
+              <span class="sec-label">${zh ? '2. 选择进入模式' : '2. Choose How to Enter'}</span>
+              <span class="lobby-hint">${modeLabel} · ${raceText}</span>
+            </div>
+            <div class="lobby-mode-grid">
+              <div class="lobby-mode-card lobby-span-3" id="lobby-card-ai">
+                <div class="lobby-card-head">
+                  <span class="lobby-badge">${zh ? '单人竞技' : 'Single Player'}</span>
+                  <span class="lobby-meta-tag">${zh ? AI_PERSONAS[draft.aiDifficulty].nameZh : AI_PERSONAS[draft.aiDifficulty].nameEn}</span>
+                </div>
+                <h2 class="lobby-card-title">${zh ? '单人 AI 对战' : 'vs AI Match'}</h2>
+                <p class="lobby-card-desc">${
+                  zh
+                    ? '挑战 4 位具名 AI 球手，可在此直接选定对手档位与抢局赛制。'
+                    : 'Face 4 named AI personas with quick opponent and race selection.'
+                }</p>
+                <div class="lobby-chip-row">
+                  <button class="lobby-chip ${draft.aiDifficulty === 'novice' ? 'active' : ''}" data-lobby-ai="novice">${zh ? '阿哲' : 'Leo'}</button>
+                  <button class="lobby-chip ${draft.aiDifficulty === 'club' ? 'active' : ''}" data-lobby-ai="club">${zh ? '老陈' : 'Chen'}</button>
+                  <button class="lobby-chip ${draft.aiDifficulty === 'pro' ? 'active' : ''}" data-lobby-ai="pro">${zh ? '林飒' : 'Lin'}</button>
+                  <button class="lobby-chip ${draft.aiDifficulty === 'master' ? 'active' : ''}" data-lobby-ai="master">${zh ? '顾衡' : 'Gu'}</button>
+                </div>
+                <div class="lobby-chip-row">
+                  <button class="lobby-chip ${draft.raceTo === 1 ? 'active' : ''}" data-lobby-race="1">${zh ? '单局' : '1F'}</button>
+                  <button class="lobby-chip ${draft.raceTo === 3 ? 'active' : ''}" data-lobby-race="3">${zh ? '抢3' : 'R3'}</button>
+                  <button class="lobby-chip ${draft.raceTo === 5 ? 'active' : ''}" data-lobby-race="5">${zh ? '抢5' : 'R5'}</button>
+                </div>
+                <div class="lobby-card-actions">
+                  <button class="btn-primary lobby-action-btn" id="lobby-start-ai">${zh ? '进入 AI 对战' : 'Start vs AI'}</button>
+                </div>
+              </div>
+
+              <div class="lobby-mode-card lobby-span-3" id="lobby-card-2p">
+                <div class="lobby-card-head">
+                  <span class="lobby-badge">${zh ? '双人同屏' : 'Pass & Play'}</span>
+                  <span class="lobby-meta-tag">${modeLabel} · ${raceText}</span>
+                </div>
+                <h2 class="lobby-card-title">${zh ? '本地双人同屏' : 'Local 2-Player'}</h2>
+                <p class="lobby-card-desc">${
+                  zh
+                    ? '两位玩家同机轮流出杆，完整遵循当前所选球台规则、指袋与自由球判罚。'
+                    : 'Two players share the table turn by turn with full selected ruleset enforcement.'
+                }</p>
+                <div class="lobby-chip-row">
+                  <button class="lobby-chip ${draft.raceTo === 1 ? 'active' : ''}" data-lobby-race="1">${zh ? '单局' : '1F'}</button>
+                  <button class="lobby-chip ${draft.raceTo === 3 ? 'active' : ''}" data-lobby-race="3">${zh ? '抢3' : 'R3'}</button>
+                  <button class="lobby-chip ${draft.raceTo === 5 ? 'active' : ''}" data-lobby-race="5">${zh ? '抢5' : 'R5'}</button>
+                </div>
+                <div class="lobby-card-actions">
+                  <button class="btn-primary lobby-action-btn" id="lobby-start-2p">${zh ? '进入双人对战' : 'Start Local 2P'}</button>
+                </div>
+              </div>
+
+              <div class="lobby-mode-card lobby-span-2" id="lobby-card-career">
+                <div class="lobby-card-head">
+                  <span class="lobby-badge">${zh ? '生涯巡回' : 'Career Tour'}</span>
+                  <span class="lobby-meta-tag">${summary.careerClearedCount}/${summary.careerTotalCount} ${zh ? '站通关' : 'Cleared'}</span>
+                </div>
+                <h2 class="lobby-card-title">${zh ? '离线生涯巡回赛' : '4-Stop Career Tour'}</h2>
+                <p class="lobby-card-desc">${
+                  zh
+                    ? `${summary.nextCareerStop.venueZh} · ${summary.nextCareerStop.subtitleZh}`
+                    : `${summary.nextCareerStop.venueEn} · ${summary.nextCareerStop.subtitleEn}`
+                }</p>
+                <div class="lobby-card-actions">
+                  <button class="btn-primary lobby-action-btn" id="lobby-start-career">${
+                    summary.allCareerCleared
+                      ? zh
+                        ? '重战终极站'
+                        : 'Replay Final'
+                      : zh
+                        ? '挑战当前站'
+                        : 'Play Current Stop'
+                  }</button>
+                  <button class="btn-secondary lobby-action-btn" id="lobby-open-career">${zh ? '全部巡回站' : 'All Stops'}</button>
+                </div>
+              </div>
+
+              <div class="lobby-mode-card lobby-span-2" id="lobby-card-practice">
+                <div class="lobby-card-head">
+                  <span class="lobby-badge green">${zh ? '自由沙盒' : 'Sandbox'}</span>
+                  <span class="lobby-meta-tag">${modeLabel}</span>
+                </div>
+                <h2 class="lobby-card-title">${zh ? '自由练习沙盒' : 'Practice Sandbox'}</h2>
+                <p class="lobby-card-desc">${
+                  zh
+                    ? '无回合限制。支持 L 键俯视任意摆球、U 键 10 步撤回重打与 20 槽 JSON 球型存档。'
+                    : 'Free shooting with L ball editor, 10-step U undo, and 20 JSON table setups.'
+                }</p>
+                <div class="lobby-card-actions">
+                  <button class="btn-primary lobby-action-btn" id="lobby-start-practice">${zh ? '进入练习沙盒' : 'Enter Sandbox'}</button>
+                </div>
+              </div>
+
+              <div class="lobby-mode-card lobby-span-2" id="lobby-card-drills">
+                <div class="lobby-card-head">
+                  <span class="lobby-badge green">${zh ? '专题训练' : 'Skill Drills'}</span>
+                  <span class="lobby-meta-tag">★ ${summary.totalDrillStars}/${summary.maxDrillStars}</span>
+                </div>
+                <h2 class="lobby-card-title">${zh ? '9 关专题训练' : '9 Curated Drills'}</h2>
+                <p class="lobby-card-desc">${
+                  zh
+                    ? `推荐：${summary.recommendedDrill.titleZh}（${summary.recommendedDrill.goalZh}）`
+                    : `Suggested: ${summary.recommendedDrill.titleEn} (${summary.recommendedDrill.goalEn})`
+                }</p>
+                <div class="lobby-card-actions">
+                  <button class="btn-primary lobby-action-btn" id="lobby-open-drills">${zh ? '选关列表' : 'Select Drill'}</button>
+                  <button class="btn-secondary lobby-action-btn" id="lobby-start-drill">${zh ? '直进推荐关' : 'Quick Drill'}</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="lobby-footer-bar">
+              <div class="lobby-quick-prefs">
+                <div class="lobby-pref-group">
+                  <span class="sec-label">${zh ? '出杆方式' : 'Stroke'}</span>
+                  <button class="lobby-chip ${draft.strokeMode === 'vp4_stroke' ? 'active' : ''}" data-lobby-stroke="vp4_stroke">${zh ? 'VP4 推拉' : 'VP4 Push-Pull'}</button>
+                  <button class="lobby-chip ${draft.strokeMode === 'charge_bar' ? 'active' : ''}" data-lobby-stroke="charge_bar">${zh ? '蓄力条 (触控板)' : 'Charge Bar'}</button>
+                </div>
+                <div class="lobby-pref-group">
+                  <span class="sec-label">${zh ? '拟真度' : 'Realism'}</span>
+                  <button class="lobby-chip ${draft.realismPreset === 'club' ? 'active' : ''}" data-lobby-realism="club">${zh ? '俱乐部' : 'Club'}</button>
+                  <button class="lobby-chip ${draft.realismPreset === 'pro_sim' ? 'active' : ''}" data-lobby-realism="pro_sim">${zh ? '职业模拟' : 'Pro Sim'}</button>
+                  <button class="lobby-chip ${draft.realismPreset === 'vp4_hardcore' ? 'active' : ''}" data-lobby-realism="vp4_hardcore">${zh ? 'VP4 硬核' : 'Hardcore'}</button>
+                </div>
+              </div>
+              <div class="lobby-mini-stats">
+                <span>${zh ? '胜局' : 'Wins'} <b>${stats.framesWon}/${stats.framesPlayed}</b></span>
+                <span>${zh ? '累计进球' : 'Pots'} <b>${stats.potsTotal}</b></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      this.root.querySelector('#lobby-resume')?.addEventListener('click', () => {
+        this.cb.onResumeLobby();
+      });
+      this.root.querySelector('#lobby-settings')?.addEventListener('click', () => {
+        this.cb.onOpenMenuTab('match', draft);
+      });
+      this.root.querySelector('#lobby-lang')?.addEventListener('click', () => {
+        draft.language = draft.language === 'zh' ? 'en' : 'zh';
+        this.cb.onPreviewLobbyMode(draft.mode, draft.language);
+        render();
+      });
+
+      this.root.querySelectorAll<HTMLButtonElement>('[data-lobby-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draft.mode = btn.dataset.lobbyMode as GameMode;
+          this.cb.onPreviewLobbyMode(draft.mode, draft.language);
+          render();
+        });
+      });
+
+      this.root.querySelectorAll<HTMLButtonElement>('[data-lobby-ai]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          draft.aiDifficulty = btn.dataset.lobbyAi as AIDifficulty;
+          render();
+        });
+      });
+
+      this.root.querySelectorAll<HTMLButtonElement>('[data-lobby-race]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          draft.raceTo = Number(btn.dataset.lobbyRace) as RaceTarget;
+          render();
+        });
+      });
+
+      this.root.querySelectorAll<HTMLButtonElement>('[data-lobby-stroke]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draft.strokeMode = btn.dataset.lobbyStroke as StrokeMode;
+          render();
+        });
+      });
+
+      this.root.querySelectorAll<HTMLButtonElement>('[data-lobby-realism]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = btn.dataset.lobbyRealism as Exclude<RealismPreset, 'custom'>;
+          const bundle = REALISM_PRESETS[preset];
+          draft.realismPreset = preset;
+          draft.strokeStraightness = bundle.strokeStraightness;
+          draft.chalkWearMode = bundle.chalkWearMode;
+          draft.enforceDoubleHit = bundle.enforceDoubleHit;
+          draft.showTargetHalos = bundle.showTargetHalos;
+          draft.aimAssist = clampAimAssistForPreset(draft.aimAssist, preset);
+          if (preset === 'vp4_hardcore') draft.aimAssist = 'off';
+          else if (preset === 'pro_sim' && draft.aimAssist === 'full') draft.aimAssist = 'ghost';
+          render();
+        });
+      });
+
+      this.root.querySelector('#lobby-start-ai')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onStartQuickMatch({ ...draft, opponentType: 'ai' });
+      });
+      this.root.querySelector('#lobby-start-2p')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onStartQuickMatch({ ...draft, opponentType: 'local_2p' });
+      });
+      this.root.querySelector('#lobby-start-career')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onStartCareerStop(summary.nextCareerStop.id, draft);
+      });
+      this.root.querySelector('#lobby-open-career')?.addEventListener('click', () => {
+        this.cb.onOpenMenuTab('career', draft);
+      });
+      this.root.querySelector('#lobby-start-practice')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onStartPractice(draft);
+      });
+      this.root.querySelector('#lobby-open-drills')?.addEventListener('click', () => {
+        this.cb.onOpenMenuTab('drills', draft);
+      });
+      this.root.querySelector('#lobby-start-drill')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onStartDrill(summary.recommendedDrill.id, draft);
+      });
+    };
+
+    render();
   }
 
   public showMenu(
@@ -352,7 +665,10 @@ export class MenuModal {
                 <h1 class="brand-title">LeaffishPool</h1>
                 <p class="brand-sub">${zh ? '经典胡桃木私人球房 · 6-DOF 仿真台球' : 'Classic Walnut Lounge · 6-DOF Billiards'}</p>
               </div>
-              <button class="lang-toggle" id="m-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
+              <div class="lobby-top-actions">
+                <button class="lang-toggle" id="m-open-lobby">${zh ? '← 模式大厅' : '← Mode Lobby'}</button>
+                <button class="lang-toggle" id="m-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
+              </div>
             </div>
 
             <div class="menu-tabs">
@@ -392,6 +708,9 @@ export class MenuModal {
       this.root.querySelector('#m-start-practice')?.addEventListener('click', () => {
         this.hide();
         this.cb.onStartPractice(draft);
+      });
+      this.root.querySelector('#m-open-lobby')?.addEventListener('click', () => {
+        this.cb.onOpenLobby();
       });
       this.root.querySelector('#m-lang')?.addEventListener('click', () => {
         draft.language = draft.language === 'zh' ? 'en' : 'zh';
@@ -575,12 +894,17 @@ export class MenuModal {
           <div class="win-score">${params.scoreLine}</div>
           ${statsHtml}
           <div class="modal-footer">
+            <button class="btn-secondary" id="f-lobby">${zh ? '模式大厅' : 'Mode Lobby'}</button>
             <button class="btn-primary" id="f-next">${btnText}</button>
           </div>
         </div>
       </div>
     `;
 
+    this.root.querySelector('#f-lobby')?.addEventListener('click', () => {
+      this.hide();
+      this.cb.onOpenLobby();
+    });
     this.root.querySelector('#f-next')?.addEventListener('click', () => {
       this.hide();
       this.cb.onNextFrame();
@@ -693,12 +1017,17 @@ export class MenuModal {
           <h2 class="dec-title">${params.title} · ${params.passed ? (zh ? '通关！' : 'Passed!') : zh ? '继续加油' : 'Try Again'}</h2>
           <p class="dec-detail">${params.detail}</p>
           <div class="modal-footer">
+            <button class="btn-secondary" id="dr-lobby">${zh ? '模式大厅' : 'Mode Lobby'}</button>
             <button class="btn-secondary" id="dr-retry">${zh ? '再练一次' : 'Retry Drill'}</button>
             ${params.nextDrillId ? `<button class="btn-primary" id="dr-next">${zh ? '下一训练关' : 'Next Drill'}</button>` : ''}
           </div>
         </div>
       </div>
     `;
+    this.root.querySelector('#dr-lobby')?.addEventListener('click', () => {
+      this.hide();
+      this.cb.onOpenLobby();
+    });
     this.root.querySelector('#dr-retry')?.addEventListener('click', () => {
       this.hide();
       this.cb.onRestartDrill();
