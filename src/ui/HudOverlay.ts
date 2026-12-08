@@ -47,8 +47,21 @@ export interface HudGuideContext {
     drillFeedbackZh?: string;
     drillFeedbackEn?: string;
   };
+  match?: {
+    raceTo: number;
+    matchScores: [number, number];
+    careerVenueZh?: string;
+    careerVenueEn?: string;
+    shotClockEnabled: boolean;
+    shotClockSec: number;
+    extensionAvailable: boolean;
+  };
+  milestoneToast?: {
+    icon: string;
+    titleZh: string;
+    titleEn: string;
+  } | null;
 }
-
 export interface HudCallbacks {
   onOpenMenu: () => void;
   onOpenSetupsModal: () => void;
@@ -65,6 +78,7 @@ export interface HudCallbacks {
   onUndoShot: () => void;
   onToggleLayoutEdit: () => void;
   onResetPracticeOrDrill: () => void;
+  onUseShotClockExtension: () => void;
   onZoomStep: (delta: number) => void;
   onSpinChange: (tipX: number, tipY: number) => void;
   onSpinReset: () => void;
@@ -94,6 +108,8 @@ export class HudOverlay {
   private targetGuideEl!: HTMLElement;
   private replayBarEl!: HTMLElement;
   private practiceBarEl!: HTMLElement;
+  private shotClockWrapEl!: HTMLElement;
+  private milestoneToastEl!: HTMLElement;
   private replayPillBtn!: HTMLButtonElement;
   private jumpPromptBtn!: HTMLButtonElement;
   private cueKitBtn!: HTMLButtonElement;
@@ -107,6 +123,8 @@ export class HudOverlay {
   private lastEquipSig = '';
   private lastReplayBarSig = '';
   private lastPracticeBarSig = '';
+  private lastClockSig = '';
+  private lastMilestoneSig = '';
   private lastSafeTipR = 0.78;
   private spinCanvas!: HTMLCanvasElement;
   private elevValueEl!: HTMLElement;
@@ -164,7 +182,9 @@ export class HudOverlay {
           <div class="hud-banner" id="hud-banner"></div>
           <button class="ctx-action-pill hidden" id="hud-replay-pill" title="P">⏪ 回放 (P)</button>
           <button class="ctx-action-pill gold hidden" id="hud-jump-prompt" title="F">按 F 切换跳球杆</button>
+          <div class="shot-clock-wrap hidden" id="hud-shot-clock"></div>
         </div>
+        <div class="milestone-toast hidden" id="hud-milestone-toast"></div>
         <div class="replay-bar hidden" id="hud-replay-bar"></div>
         <div class="practice-bar hidden" id="hud-practice-bar"></div>
         <div class="target-guide-strip" id="hud-target-guide"></div>
@@ -217,6 +237,8 @@ export class HudOverlay {
     this.targetGuideEl = this.root.querySelector('#hud-target-guide')!;
     this.replayBarEl = this.root.querySelector('#hud-replay-bar')!;
     this.practiceBarEl = this.root.querySelector('#hud-practice-bar')!;
+    this.shotClockWrapEl = this.root.querySelector('#hud-shot-clock')!;
+    this.milestoneToastEl = this.root.querySelector('#hud-milestone-toast')!;
     this.replayPillBtn = this.root.querySelector('#hud-replay-pill')!;
     this.jumpPromptBtn = this.root.querySelector('#hud-jump-prompt')!;
     this.cueKitBtn = this.root.querySelector('#hud-cue-btn')!;
@@ -374,17 +396,29 @@ export class HudOverlay {
         ? `<div class="mode-sub">${isZh ? hud.targetDescriptionZh : hud.targetDescriptionEn} · ${isZh ? '余分' : 'Rem'} ${hud.snookerRemainingPoints ?? 0}</div>`
         : `<div class="mode-sub">${isZh ? hud.targetDescriptionZh : hud.targetDescriptionEn}</div>`;
 
+    const mInfo = guide?.match;
+    const p0Frames = mInfo && mInfo.raceTo > 1 ? mInfo.matchScores[0] : hud.players[0].framesWon;
+    const p1Frames = mInfo && mInfo.raceTo > 1 ? mInfo.matchScores[1] : hud.players[1].framesWon;
+    const raceBadge =
+      mInfo && mInfo.raceTo > 1
+        ? `<div class="race-sub-badge">${
+            mInfo.careerVenueZh
+              ? `${isZh ? mInfo.careerVenueZh : mInfo.careerVenueEn} · `
+              : ''
+          }${isZh ? `抢 ${mInfo.raceTo} 局` : `Race to ${mInfo.raceTo}`}</div>`
+        : '';
     const scoreboardHtml = `
       <div class="player-card ${hud.activePlayer === 0 ? 'active' : ''}">
-        <div class="p-row"><span class="p-name">${p1Name}</span><span class="p-frames">(${hud.players[0].framesWon})</span></div>
+        <div class="p-row"><span class="p-name">${p1Name}</span><span class="p-frames">(${p0Frames})</span></div>
         <div class="p-row"><span class="p-score">${hud.players[0].score}</span>${p0Sub}</div>
       </div>
       <div class="score-center">
         <div class="mode-badge">${modeTitle}</div>
+        ${raceBadge}
         ${centerMeta}
       </div>
       <div class="player-card right ${hud.activePlayer === 1 ? 'active' : ''}">
-        <div class="p-row"><span class="p-frames">(${hud.players[1].framesWon})</span><span class="p-name">${p2Name}</span></div>
+        <div class="p-row"><span class="p-frames">(${p1Frames})</span><span class="p-name">${p2Name}</span></div>
         <div class="p-row">${p1Sub}<span class="p-score">${hud.players[1].score}</span></div>
       </div>
     `;
@@ -392,7 +426,6 @@ export class HudOverlay {
       this.lastScoreboardHtml = scoreboardHtml;
       this.topBar.innerHTML = scoreboardHtml;
     }
-
     // Status banner
     let bannerText = isZh ? hud.statusTextZh : hud.statusTextEn;
     if (hud.needsPocketCall) {
@@ -643,6 +676,49 @@ export class HudOverlay {
           this.practiceBarEl.querySelector('#p-undo')?.addEventListener('click', () => this.cb.onUndoShot());
           this.practiceBarEl.querySelector('#p-reset')?.addEventListener('click', () => this.cb.onResetPracticeOrDrill());
           this.practiceBarEl.querySelector('#p-drills')?.addEventListener('click', () => this.cb.onOpenDrillsModal());
+        }
+      }
+
+      // 45s Shot Clock + 1x 30s Extension pill
+      const mc = guide.match;
+      const showClock =
+        Boolean(mc?.shotClockEnabled) &&
+        guide.practice?.sessionKind === 'match' &&
+        guide.phase !== 'MENU' &&
+        guide.phase !== 'FRAME_OVER';
+      const secWhole = Math.max(0, Math.ceil(mc?.shotClockSec ?? 45));
+      const clockSig = showClock ? `${secWhole}|${mc?.extensionAvailable}|${lang}` : 'off';
+      if (clockSig !== this.lastClockSig) {
+        this.lastClockSig = clockSig;
+        if (!showClock) {
+          this.shotClockWrapEl.classList.add('hidden');
+        } else {
+          const isUrgent = secWhole <= 10;
+          this.shotClockWrapEl.classList.remove('hidden');
+          this.shotClockWrapEl.innerHTML = `
+            <span class="clock-pill ${isUrgent ? 'urgent' : ''}">⏱ ${secWhole}s</span>
+            ${
+              mc?.extensionAvailable
+                ? `<button class="clock-ext-btn" id="hud-clock-ext">+30s ${isZh ? '延时' : 'Ext'}</button>`
+                : ''
+            }
+          `;
+          this.shotClockWrapEl.querySelector('#hud-clock-ext')?.addEventListener('click', () => {
+            this.cb.onUseShotClockExtension();
+          });
+        }
+      }
+
+      // Milestone unlock celebration toast
+      const mt = guide.milestoneToast;
+      const mtSig = mt ? `${mt.icon}|${mt.titleZh}|${lang}` : 'off';
+      if (mtSig !== this.lastMilestoneSig) {
+        this.lastMilestoneSig = mtSig;
+        if (!mt) {
+          this.milestoneToastEl.classList.add('hidden');
+        } else {
+          this.milestoneToastEl.classList.remove('hidden');
+          this.milestoneToastEl.textContent = `${mt.icon} ${isZh ? `成就解锁：${mt.titleZh}` : `Milestone Unlocked: ${mt.titleEn}`}`;
         }
       }
     }

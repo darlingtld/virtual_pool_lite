@@ -1,5 +1,6 @@
 import type {
   AIDifficulty,
+  AIPace,
   BallState,
   CueStrike,
   GameMode,
@@ -8,8 +9,8 @@ import type {
 } from '../types/game';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { isCueInsideBounds, isSweptPathClear } from '../rules/RuleEngine';
+import { getAIThinkDurationSec } from './aiPersonas';
 import { AI_TIER_CONFIG, ShotPlanner, type PlannedShot, type ShotSearchJob } from './ShotPlanner';
-
 function gaussianRandom(): number {
   let u = 0;
   let v = 0;
@@ -46,11 +47,13 @@ export class AIPlayer {
     difficulty: AIDifficulty,
     legalTargetIds: number[],
     isBreakShot: boolean,
-    currentYaw: number
+    currentYaw: number,
+    pace: AIPace = 'normal'
   ): void {
     this.startYaw = currentYaw;
     this.elapsed = 0;
-    this.totalDuration = 1.45 + Math.random() * 0.85; // 1.45..2.3s natural cadence
+    const baseDur = getAIThinkDurationSec(pace);
+    this.totalDuration = baseDur + Math.random() * (pace === 'fast' ? 0.2 : 0.65);
     this.plannedShot = null;
     this.noisyStrike = null;
     this.searchJob = this.planner.startSearch(

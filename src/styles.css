@@ -1246,3 +1246,158 @@ body,
   border-color: var(--gold-bright);
   color: var(--gold-bright);
 }
+
+/* ==================== M4 Race-to-N, Shot Clock, Career Tour & Milestones ==================== */
+.race-sub-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #f4d27c;
+  letter-spacing: 0.3px;
+  margin-top: 1px;
+}
+
+.shot-clock-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+}
+
+.clock-pill {
+  background: rgba(18, 15, 12, 0.88);
+  border: 1px solid rgba(217, 177, 102, 0.5);
+  color: #f6e7c8;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.clock-pill.urgent {
+  background: rgba(130, 24, 24, 0.92);
+  border-color: #ff6b6b;
+  color: #fff0f0;
+}
+
+.clock-ext-btn {
+  background: rgba(217, 177, 102, 0.22);
+  border: 1px solid var(--gold-bright);
+  color: var(--gold-bright);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.clock-ext-btn:hover {
+  background: rgba(217, 177, 102, 0.38);
+}
+
+.milestone-toast {
+  background: linear-gradient(135deg, rgba(64, 48, 18, 0.96), rgba(32, 24, 12, 0.96));
+  border: 1px solid var(--gold-bright);
+  color: #ffe8a3;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.career-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.career-card {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(217, 177, 102, 0.28);
+  border-radius: 10px;
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: all 0.14s ease;
+}
+
+.career-card:hover:not(:disabled) {
+  background: rgba(217, 177, 102, 0.16);
+  border-color: var(--gold-bright);
+}
+
+.career-card.cleared {
+  border-color: rgba(94, 230, 160, 0.65);
+  background: rgba(34, 72, 50, 0.26);
+}
+
+.career-card:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.milestone-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.milestone-chip {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 6px 8px;
+  text-align: left;
+  opacity: 0.48;
+}
+
+.milestone-chip.unlocked {
+  opacity: 1;
+  background: rgba(217, 177, 102, 0.15);
+  border-color: rgba(217, 177, 102, 0.65);
+}
+
+.milestone-chip-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.milestone-chip-desc {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.3;
+  margin-top: 2px;
+}
+
+.summary-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.summary-stat-box {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(217, 177, 102, 0.25);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.summary-stat-val {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.summary-stat-lbl {
+  font-size: 10.5px;
+  color: var(--muted);
+}

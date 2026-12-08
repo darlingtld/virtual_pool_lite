@@ -287,10 +287,20 @@ export type GamePhase =
   | 'DECISION'
   | 'AI_THINKING'
   | 'FRAME_OVER';
+export type RaceTarget = 1 | 3 | 5 | 7 | 9;
+
+export type BreakFormat = 'alternate' | 'winner';
+
+export type AIPace = 'normal' | 'fast';
+
 export interface GameSettings {
   mode: GameMode;
   opponentType: OpponentType;
   aiDifficulty: AIDifficulty;
+  aiPace: AIPace;
+  raceTo: RaceTarget;
+  breakFormat: BreakFormat;
+  shotClockEnabled: boolean;
   feltTheme: FeltTheme;
   tableCondition: TableConditionPreset;
   clothSpeedOverride: ClothSpeedSetting | null;
@@ -304,13 +314,21 @@ export interface GameSettings {
   aimAssist: AimAssistLevel;
   sensitivity: number; // 0.15..2.4
   soundEnabled: boolean;
+  ambienceEnabled: boolean;
   language: Language;
 }
 
 export interface PlayerStats {
   framesPlayed: number;
   framesWon: number;
-  highestSnookerBreak: number;
+  matchesWon: number;
+  shotsTaken: number;
   potsTotal: number;
+  safetiesPlayed: number;
+  longestRunOut: number;
+  breakAndRuns: number;
+  highestSnookerBreak: number;
+  hardcoreFrameWins: number;
   winsByMode: Record<GameMode, number>;
+  milestonesUnlocked: string[];
 }

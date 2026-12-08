@@ -25,6 +25,23 @@ import {
   type StrokeStraightnessResult,
 } from './physics/cueKit';
 import { computeMinCueElevationDeg } from './physics/cueClearance';
+import { AI_PERSONAS } from './ai/aiPersonas';
+import {
+  CAREER_TOUR_STOPS,
+  CareerTourManager,
+  createRaceMatch,
+  recordRaceFrameWin,
+  ShotClockController,
+  type RaceMatchState,
+} from './match/careerTour';
+import {
+  createDefaultStats,
+  createLiveMatchMetrics,
+  evaluateMilestones,
+  getPotAccuracyPct,
+  isHardcoreRealism,
+  type LiveMatchMetrics,
+} from './match/MatchStats';
 import {
   CORE_DRILLS,
   evaluateDrillShot,
@@ -55,12 +72,17 @@ import { MenuModal, type MenuTab } from './ui/MenuModal';
 
 const LEGACY_SETTINGS_KEY = 'leaffish_pool_settings_v1';
 const SETTINGS_KEY = 'leaffish_settings_v2';
-const STATS_KEY = 'leaffish_pool_stats_v1';
+const LEGACY_STATS_KEY = 'leaffish_pool_stats_v1';
+const STATS_KEY = 'leaffish_stats_v2';
 
 const DEFAULT_SETTINGS: GameSettings = {
   mode: 'chinese8',
   opponentType: 'ai',
   aiDifficulty: 'club',
+  aiPace: 'normal',
+  raceTo: 1,
+  breakFormat: 'alternate',
+  shotClockEnabled: false,
   feltTheme: 'tournament_green',
   tableCondition: 'tournament',
   clothSpeedOverride: null,
@@ -74,23 +96,17 @@ const DEFAULT_SETTINGS: GameSettings = {
   aimAssist: 'full',
   sensitivity: 1.0,
   soundEnabled: true,
+  ambienceEnabled: false,
   language: 'zh',
 };
-const DEFAULT_STATS: PlayerStats = {
-  framesPlayed: 0,
-  framesWon: 0,
-  highestSnookerBreak: 0,
-  potsTotal: 0,
-  winsByMode: { chinese8: 0, nineBall: 0, snooker: 0 },
-};
+const DEFAULT_STATS: PlayerStats = createDefaultStats();
 
 const AI_LABELS: Record<AIDifficulty, { zh: string; en: string }> = {
-  novice: { zh: 'AI · 新手', en: 'AI · Novice' },
-  club: { zh: 'AI · 俱乐部', en: 'AI · Club' },
-  pro: { zh: 'AI · 职业', en: 'AI · Pro' },
-  master: { zh: 'AI · 大师', en: 'AI · Master' },
+  novice: { zh: AI_PERSONAS.novice.nameZh, en: AI_PERSONAS.novice.nameEn },
+  club: { zh: AI_PERSONAS.club.nameZh, en: AI_PERSONAS.club.nameEn },
+  pro: { zh: AI_PERSONAS.pro.nameZh, en: AI_PERSONAS.pro.nameEn },
+  master: { zh: AI_PERSONAS.master.nameZh, en: AI_PERSONAS.master.nameEn },
 };
-
 export class GameApp {
   private readonly lounge: LoungeScene;
   private readonly cameraRig = new CameraRig();
@@ -158,6 +174,13 @@ export class GameApp {
   private drillRun: DrillRunState | null = null;
   private draggingBallId: number | null = null;
 
+  // M4 Race-to-N Matches, 4-Stop Career Tour, 45s Shot Clock, Live Stats & Milestones
+  private readonly careerTour = new CareerTourManager();
+  private raceMatch: RaceMatchState = createRaceMatch(1, 'alternate');
+  private readonly shotClock = new ShotClockController();
+  private liveMetrics: LiveMatchMetrics = createLiveMatchMetrics();
+  private milestoneToast: { icon: string; titleZh: string; titleEn: string; untilMs: number } | null = null;
+
   private physicsAccum = 0;
   private lastRafMs = 0;
   private simTimeElapsed = 0;
@@ -167,6 +190,8 @@ export class GameApp {
     this.settings = this.loadSettings();
     this.stats = this.loadStats();
     this.sound.setEnabled(this.settings.soundEnabled);
+    this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
+    this.raceMatch = createRaceMatch(this.settings.raceTo, this.settings.breakFormat);
 
     this.lounge = new LoungeScene(canvasContainer);
     this.lounge.scene.add(this.aimAssist.group);
@@ -189,6 +214,12 @@ export class GameApp {
       onUndoShot: () => this.undoPracticeShot(),
       onToggleLayoutEdit: () => this.toggleLayoutEdit(),
       onResetPracticeOrDrill: () => this.resetPracticeOrDrill(),
+      onUseShotClockExtension: () => {
+        if (this.shotClock.useExtension()) {
+          this.sound.playClockTick(false);
+          this.syncHudNow();
+        }
+      },
       onZoomStep: (delta) => this.cameraRig.adjustZoom(delta, this.world.spec),
       onSpinChange: (tx, ty) => this.controller.setSpin(tx, ty),
       onSpinReset: () => this.controller.resetSpinAndElevation(),
@@ -212,9 +243,12 @@ export class GameApp {
           this.sessionKind = 'match';
           this.activeDrill = null;
           this.drillRun = null;
+          this.raceMatch = createRaceMatch(next.raceTo, next.breakFormat, null, 0);
+          this.liveMetrics = createLiveMatchMetrics();
         }
         this.applySettings(next, restart);
       },
+      onStartCareerStop: (stopId, next) => this.startCareerStop(stopId, next),
       onStartPractice: (next) => this.startPractice(next),
       onStartDrill: (drillId, next) => this.startDrill(drillId, next),
       onSaveSetup: (name) => {
@@ -247,7 +281,7 @@ export class GameApp {
       },
       onResume: () => this.resumeFromMenu(),
       onSelectDecision: (choiceId) => this.resolveDecision(choiceId),
-      onNextFrame: () => this.startNewFrame(),
+      onNextFrame: () => this.handleNextFrameOrMatch(),
       onRestartDrill: () => this.resetPracticeOrDrill(),
     });
 
@@ -345,19 +379,23 @@ export class GameApp {
 
   private loadStats(): PlayerStats {
     try {
-      const raw = localStorage.getItem(STATS_KEY);
+      const rawV2 = localStorage.getItem(STATS_KEY);
+      const raw = rawV2 ?? localStorage.getItem(LEGACY_STATS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        return {
+        const merged: PlayerStats = {
           ...DEFAULT_STATS,
           ...parsed,
           winsByMode: { ...DEFAULT_STATS.winsByMode, ...(parsed.winsByMode ?? {}) },
+          milestonesUnlocked: Array.isArray(parsed.milestonesUnlocked) ? parsed.milestonesUnlocked : [],
         };
+        if (!rawV2) localStorage.setItem(STATS_KEY, JSON.stringify(merged));
+        return merged;
       }
     } catch {
       // Ignore storage errors
     }
-    return { ...DEFAULT_STATS, winsByMode: { ...DEFAULT_STATS.winsByMode } };
+    return createDefaultStats();
   }
 
   private saveStats(): void {
@@ -401,12 +439,16 @@ export class GameApp {
     this.lastShotRecord = null;
     this.straightnessToast = null;
     this.chalkLevel = 1.0;
+    this.liveMetrics.p0CurrentVisitPots = 0;
+    this.liveMetrics.p0VisitedOnlyOnBreak = true;
+    this.shotClock.resetForNewFrame(this.sessionKind === 'match' && this.settings.shotClockEnabled);
     // Smart auto-break: equip Break Cue on Chinese 8-Ball & 9-Ball breaks; Snooker stays Play Cue
     this.activeCue = this.settings.mode === 'snooker' ? 'play_cue' : 'break_cue';
     this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
     this.sound.resetPocketCounts();
 
-    const balls = this.engine.startNewFrame(0);
+    const breaker = this.sessionKind === 'match' ? this.raceMatch.currentBreaker : 0;
+    const balls = this.engine.startNewFrame(breaker);
     this.world.reset(balls);
     this.lounge.syncBalls(this.world.balls, this.world.spec);
     this.controller.resetSpinAndElevation();
@@ -423,11 +465,15 @@ export class GameApp {
     this.cuePlacementX = cue?.x ?? this.world.spec.headStringX - 0.12;
     this.cuePlacementZ = cue?.z ?? 0;
 
-    // Start in aiming immediately on break (cue ball is pre-placed cleanly behind head string / in D)
     this.controller.state.yaw = 0;
-    this.phase = 'AIMING';
-    this.cameraRig.snapToAim(cue, 0, this.world.spec);
-    this.syncHudNow();
+    if (this.sessionKind === 'match' && this.isAITurn()) {
+      this.cameraRig.snapToAim(cue, 0, this.world.spec);
+      this.enterTurn('none');
+    } else {
+      this.phase = 'AIMING';
+      this.cameraRig.snapToAim(cue, 0, this.world.spec);
+      this.syncHudNow();
+    }
   }
 
   public getPublicState(): {
@@ -459,8 +505,9 @@ export class GameApp {
       next.pocketTightnessOverride !== this.settings.pocketTightnessOverride;
     this.settings = { ...next };
     this.sound.setEnabled(this.settings.soundEnabled);
+    this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
+    this.shotClock.enabled = this.sessionKind === 'match' && this.settings.shotClockEnabled;
     this.saveSettings();
-
     if (modeChanged) {
       this.initMode(this.settings.mode);
       return;
@@ -494,9 +541,89 @@ export class GameApp {
       initialTab,
       drillStars: this.practiceManager.getAllDrillStars(),
       savedSetups: this.practiceManager.getSavedSetups(),
+      clearedCareerStops: this.careerTour.getProgress().clearedStopIds,
     });
   }
 
+  public startCareerStop(stopId: string, baseSettings?: GameSettings): void {
+    const stop = CAREER_TOUR_STOPS.find((s) => s.id === stopId);
+    if (!stop) return;
+    const next: GameSettings = {
+      ...(baseSettings ?? this.settings),
+      mode: stop.mode,
+      opponentType: 'ai',
+      aiDifficulty: stop.opponentTier,
+      raceTo: stop.raceTo,
+      breakFormat: stop.breakFormat,
+      tableCondition: stop.tableCondition,
+      clothSpeedOverride: null,
+      pocketTightnessOverride: null,
+      feltTheme: stop.feltTheme,
+      shotClockEnabled: stop.shotClock,
+    };
+    this.sessionKind = 'match';
+    this.activeDrill = null;
+    this.drillRun = null;
+    this.raceMatch = createRaceMatch(stop.raceTo, stop.breakFormat, stop.id, 0);
+    this.liveMetrics = createLiveMatchMetrics();
+    this.applySettings(next, true);
+  }
+
+  private handleNextFrameOrMatch(): void {
+    if (this.raceMatch.matchOver) {
+      this.raceMatch = createRaceMatch(
+        this.settings.raceTo,
+        this.settings.breakFormat,
+        this.raceMatch.careerStopId,
+        0
+      );
+      this.liveMetrics = createLiveMatchMetrics();
+    }
+    this.startNewFrame();
+  }
+
+  private checkAndShowMilestones(): void {
+    const newly = evaluateMilestones({
+      stats: this.stats,
+      drillStars: this.practiceManager.getAllDrillStars(),
+      allTourStopsCleared: this.careerTour.isAllStopsCleared(),
+    });
+    if (newly.length > 0) {
+      this.saveStats();
+      const top = newly[0];
+      this.milestoneToast = {
+        icon: top.icon,
+        titleZh: top.titleZh,
+        titleEn: top.titleEn,
+        untilMs: performance.now() + 4500,
+      };
+    }
+  }
+
+  private handleShotClockTimeout(): void {
+    if (this.sessionKind !== 'match' || this.phase !== 'AIMING' || this.isAITurn()) return;
+    this.controller.cancelStroke();
+    this.sound.playClockTick(true);
+    const decision = this.engine.evaluateShot(
+      {
+        cueHit: true,
+        miscue: false,
+        firstContactBallId: null,
+        pottedBalls: [],
+        cushionContactsAfterContact: new Set<number>(),
+        allCushionContacts: new Set<number>(),
+        cueBallScratched: false,
+        jumpedOffTable: [],
+        impacts: [],
+        duration: 0,
+      },
+      this.world.balls,
+      null
+    );
+    this.liveMetrics.p0CurrentVisitPots = 0;
+    this.liveMetrics.p0VisitedOnlyOnBreak = false;
+    this.applyTurnDecision(decision);
+  }
   private openSetupsModal(): void {
     if (this.phase === 'MENU') return;
     this.phaseBeforeMenu = this.phase;
@@ -1156,6 +1283,7 @@ export class GameApp {
           this.settings.aimAssist,
           this.settings.realismPreset
         );
+        this.checkAndShowMilestones();
         const curIdx = CORE_DRILLS.findIndex((d) => d.id === this.activeDrill!.id);
         const nextDrillId = curIdx >= 0 && curIdx + 1 < CORE_DRILLS.length ? CORE_DRILLS[curIdx + 1].id : null;
         this.phase = 'FRAME_OVER';
@@ -1194,7 +1322,30 @@ export class GameApp {
       this.activeCue = 'play_cue';
       this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
     }
-    this.stats.potsTotal += events.pottedBalls.length;
+    const shooter = this.engine.activePlayer;
+    const pottedCount = events.pottedBalls.length;
+    if (shooter === 0) {
+      this.stats.shotsTaken += 1;
+      this.liveMetrics.p0Shots += 1;
+      if (pottedCount > 0 && !events.cueBallScratched) {
+        this.stats.potsTotal += pottedCount;
+        this.liveMetrics.p0Pots += pottedCount;
+        this.liveMetrics.p0CurrentVisitPots += pottedCount;
+        if (this.liveMetrics.p0CurrentVisitPots > this.liveMetrics.p0LongestRun) {
+          this.liveMetrics.p0LongestRun = this.liveMetrics.p0CurrentVisitPots;
+        }
+        if (this.liveMetrics.p0CurrentVisitPots > this.stats.longestRunOut) {
+          this.stats.longestRunOut = this.liveMetrics.p0CurrentVisitPots;
+        }
+      } else {
+        this.liveMetrics.p0CurrentVisitPots = 0;
+        this.liveMetrics.p0VisitedOnlyOnBreak = false;
+      }
+    } else {
+      this.liveMetrics.p1Shots += 1;
+      this.liveMetrics.p1Pots += pottedCount;
+      this.liveMetrics.p0VisitedOnlyOnBreak = false;
+    }
 
     const hudBefore = this.engine.getHudState(this.world.balls);
     const decision = this.engine.evaluateShot(
@@ -1206,6 +1357,11 @@ export class GameApp {
     this.manualPocketCall = null;
     this.predictedPocketCall = null;
 
+    if (shooter === 0 && pottedCount === 0 && !decision.foul && decision.nextPlayer !== shooter) {
+      this.stats.safetiesPlayed += 1;
+      this.liveMetrics.p0Safeties += 1;
+    }
+
     // Update highest Snooker break stat
     const hudAfter = this.engine.getHudState(this.world.balls);
     if (this.settings.mode === 'snooker') {
@@ -1215,6 +1371,7 @@ export class GameApp {
       }
     }
     this.saveStats();
+    this.checkAndShowMilestones();
 
     this.applyTurnDecision(decision);
   }
@@ -1232,13 +1389,30 @@ export class GameApp {
       this.phase = 'FRAME_OVER';
       this.controller.releaseLock();
       this.stats.framesPlayed += 1;
-      if (decision.winner === 0) {
+      const winner = decision.winner ?? 0;
+      if (winner === 0) {
         this.stats.framesWon += 1;
         this.stats.winsByMode[this.settings.mode] += 1;
+        if (this.liveMetrics.p0VisitedOnlyOnBreak && this.liveMetrics.p0Pots >= 2) {
+          this.stats.breakAndRuns += 1;
+          this.liveMetrics.p0BreakAndRuns += 1;
+        }
+        if (isHardcoreRealism(this.settings.realismPreset)) {
+          this.stats.hardcoreFrameWins += 1;
+        }
+      }
+
+      this.raceMatch = recordRaceFrameWin(this.raceMatch, winner);
+      let careerJustCleared = false;
+      if (this.raceMatch.matchOver && winner === 0) {
+        this.stats.matchesWon += 1;
+        if (this.raceMatch.careerStopId) {
+          careerJustCleared = this.careerTour.markStopCleared(this.raceMatch.careerStopId);
+        }
       }
       this.saveStats();
+      this.checkAndShowMilestones();
 
-      const hud = this.engine.getHudState(this.world.balls);
       const isZh = this.settings.language === 'zh';
       const p2Label =
         this.settings.opponentType === 'ai'
@@ -1246,23 +1420,42 @@ export class GameApp {
           : isZh
             ? '玩家 2'
             : 'Player 2';
-      const winnerLabel =
-        decision.winner === 0
+      const isMatch = this.raceMatch.matchOver;
+      const winnerLabel = isMatch
+        ? winner === 0
+          ? careerJustCleared
+            ? isZh
+              ? '🏆 巡回赛本站夺冠！'
+              : '🏆 Career Stop Champion!'
+            : isZh
+              ? '🏆 玩家 1 赢得整场比赛！'
+              : '🏆 Player 1 Wins the Match!'
+          : `${p2Label} ${isZh ? '赢得比赛' : 'Wins the Match'}`
+        : winner === 0
           ? isZh
-            ? '玩家 1 获胜！'
-            : 'Player 1 Wins!'
-          : `${p2Label} ${isZh ? '获胜' : 'Wins!'}`;
+            ? '玩家 1 赢得本局！'
+            : 'Player 1 Wins Frame!'
+          : `${p2Label} ${isZh ? '赢得本局' : 'Wins Frame'}`;
 
+      const accPct = getPotAccuracyPct(this.liveMetrics.p0Pots, this.liveMetrics.p0Shots);
       this.modal.showFrameOver({
         winnerLabel,
         reason: (isZh ? decision.winReasonZh : decision.winReasonEn) ?? '',
-        scoreLine: `${hud.players[0].framesWon} : ${hud.players[1].framesWon}`,
+        scoreLine:
+          this.raceMatch.raceTo > 1
+            ? `${this.raceMatch.scores[0]} : ${this.raceMatch.scores[1]}  (${isZh ? `抢 ${this.raceMatch.raceTo} 局` : `Race to ${this.raceMatch.raceTo}`})`
+            : `${this.raceMatch.scores[0]} : ${this.raceMatch.scores[1]}`,
         language: this.settings.language,
+        isMatchOver: isMatch,
+        summaryStats: [
+          { labelZh: '进球成功率', labelEn: 'Pot Accuracy', value: `${accPct}%` },
+          { labelZh: '本场进球', labelEn: 'Balls Potted', value: `${this.liveMetrics.p0Pots}` },
+          { labelZh: '单杆最长连清', labelEn: 'Best Run', value: `${this.liveMetrics.p0LongestRun}` },
+        ],
       });
       this.syncHudNow();
       return;
     }
-
     if (decision.pendingDecision) {
       if (this.settings.opponentType === 'ai' && decision.pendingDecision.forPlayer === 1) {
         const aiChoice = this.ai.chooseDecision(decision.pendingDecision);
@@ -1313,13 +1506,15 @@ export class GameApp {
         this.settings.aiDifficulty,
         this.engine.getLegalTargetIds(this.world.balls),
         this.isBreakShotFlag,
-        this.controller.state.yaw
+        this.controller.state.yaw,
+        this.settings.aiPace
       );
       this.cameraRig.holdCurrentStanceAfterStrike();
       this.syncHudNow();
       return;
     }
     // Human turn
+    this.shotClock.resetForNewShot();
     if (ballInHand !== 'none') {
       this.phase = 'BALL_IN_HAND';
       this.controller.releaseLock();
@@ -1413,6 +1608,28 @@ export class GameApp {
         drillFeedbackZh: this.drillRun?.lastFeedbackZh,
         drillFeedbackEn: this.drillRun?.lastFeedbackEn,
       },
+      match: (() => {
+        const stop = this.raceMatch.careerStopId
+          ? CAREER_TOUR_STOPS.find((s) => s.id === this.raceMatch.careerStopId)
+          : undefined;
+        return {
+          raceTo: this.raceMatch.raceTo,
+          matchScores: this.raceMatch.scores,
+          careerVenueZh: stop?.venueZh,
+          careerVenueEn: stop?.venueEn,
+          shotClockEnabled: this.shotClock.enabled,
+          shotClockSec: this.shotClock.remainingSec,
+          extensionAvailable: this.shotClock.extensionAvailable,
+        };
+      })(),
+      milestoneToast:
+        this.milestoneToast && performance.now() <= this.milestoneToast.untilMs
+          ? {
+              icon: this.milestoneToast.icon,
+              titleZh: this.milestoneToast.titleZh,
+              titleEn: this.milestoneToast.titleEn,
+            }
+          : null,
     };
   }
 
@@ -1466,6 +1683,20 @@ export class GameApp {
     this.controller.updateCameraZoomKeys(dt);
     if (this.phase === 'AIMING' || this.phase === 'STROKE') {
       this.controller.update(dt);
+    }
+    // Opt-in 45s Shot Clock counts strictly during human AIMING (paused during STROKE, SIMULATING, REPLAYING, MENU, DECISION, AI)
+    const isClockCounting =
+      this.sessionKind === 'match' &&
+      this.phase === 'AIMING' &&
+      !this.isAITurn() &&
+      !this.controller.state.isStroking &&
+      !this.controller.state.isCharging;
+    const clk = this.shotClock.tick(dt, isClockCounting);
+    if (clk.beep) {
+      this.sound.playClockTick(this.shotClock.remainingSec <= 5);
+    }
+    if (clk.expired) {
+      this.handleShotClockTimeout();
     }
     if (this.phase === 'AI_THINKING') {
       const anim = this.ai.update(dt, this.settings.aiDifficulty);

@@ -1,8 +1,9 @@
 import type { AIDifficulty, BallState, CueStrike, GameMode, TableSpec } from '../types/game';
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { isSweptPathClear } from '../rules/RuleEngine';
-
+import { getAIPersona } from './aiPersonas';
 export interface PlannedShot {
+
   strike: CueStrike;
   targetBallId: number | null;
   targetPocketIndex: number | null;
@@ -491,15 +492,15 @@ export class ShotSearchJob {
     } else if (pottedAnyLegal && !scratched && hitLegalFirst && !earlyEight && !pottedWrong) {
       score += 85;
     } else if (hitLegalFirst && !scratched && !earlyEight) {
-      // Safety evaluation: reward leaving cue ball far from opponent's target or near baulk rail
+      // Persona-calibrated safety evaluation: Pro/Master reward tight safeties more strongly
+      const persona = getAIPersona(this.difficulty);
       const cueAfter = sim.getCueBall();
       if (cueAfter && cueAfter.active) {
         const distFromPack = Math.abs(cueAfter.x - sim.spec.footSpotX);
-        score += 15 + distFromPack * 8;
-        if (railAfterContact) score += 8;
+        const baseSafety = 15 + distFromPack * 8 + (railAfterContact ? 10 : 0);
+        score += baseSafety * (0.7 + persona.safetyPropensity * 1.15);
       }
     }
-
     // Small preference for lower-effort straight shots when scores tie
     score += cand.heuristic * 0.12;
 

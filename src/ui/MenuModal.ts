@@ -1,5 +1,6 @@
 import type {
   AIDifficulty,
+  AIPace,
   AimAssistLevel,
   ChalkWearMode,
   ClothSpeedSetting,
@@ -11,19 +12,24 @@ import type {
   PendingDecision,
   PlayerStats,
   PocketTightnessSetting,
+  RaceTarget,
   RealismPreset,
   StrokeMode,
   StrokeStraightnessMode,
   TableConditionPreset,
 } from '../types/game';
+import { AI_PERSONAS } from '../ai/aiPersonas';
+import { CAREER_TOUR_STOPS } from '../match/careerTour';
+import { CAREER_MILESTONES, getPotAccuracyPct } from '../match/MatchStats';
 import { clampAimAssistForPreset, REALISM_PRESETS } from '../physics/cueKit';
 import { CORE_DRILLS, type DrillDefinition } from '../practice/drills';
 import type { SavedTableSetup } from '../practice/PracticeManager';
 
-export type MenuTab = 'match' | 'practice' | 'drills';
+export type MenuTab = 'match' | 'career' | 'practice' | 'drills';
 
 export interface MenuCallbacks {
   onApplySettings: (next: GameSettings, restartFrame: boolean) => void;
+  onStartCareerStop: (stopId: string, next: GameSettings) => void;
   onStartPractice: (next: GameSettings) => void;
   onStartDrill: (drillId: string, next: GameSettings) => void;
   onSaveSetup: (name: string) => void;
@@ -62,11 +68,13 @@ export class MenuModal {
       initialTab?: MenuTab;
       drillStars?: Record<string, number>;
       savedSetups?: SavedTableSetup[];
+      clearedCareerStops?: string[];
     }
   ): void {
     const draft: GameSettings = { ...settings };
     let activeTab: MenuTab = opts?.initialTab ?? 'match';
     const drillStars = opts?.drillStars ?? {};
+    const clearedStops = new Set(opts?.clearedCareerStops ?? []);
     const isZh = draft.language === 'zh';
 
     const render = (): void => {
@@ -79,10 +87,51 @@ export class MenuModal {
         return zh ? '实战技巧' : 'Match Craft';
       };
       const starsText = (n: number): string => '★'.repeat(n) + '☆'.repeat(Math.max(0, 3 - n));
+      const unlockedMilestones = new Set(stats.milestonesUnlocked ?? []);
+      const careerAcc = getPotAccuracyPct(stats.potsTotal, stats.shotsTaken);
 
       const bodyHtml =
-        activeTab === 'drills'
+        activeTab === 'career'
           ? `
+            <p class="brand-sub" style="margin-bottom:8px">${
+              zh
+                ? '4 站离线生涯巡回赛 · 逐站挑战具名大师解锁下一站并赢取大满贯'
+                : '4-Stop Offline Career Tour · Beat each venue champion to unlock the next stop'
+            }</p>
+            <div class="career-list">
+              ${CAREER_TOUR_STOPS.map((stop, idx) => {
+                const cleared = clearedStops.has(stop.id);
+                const unlocked = idx === 0 || clearedStops.has(CAREER_TOUR_STOPS[idx - 1].id);
+                return `
+                  <button class="career-card ${cleared ? 'cleared' : ''}" data-career="${stop.id}" ${!unlocked ? 'disabled' : ''}>
+                    <div class="drill-card-top">
+                      <span class="drill-title">${zh ? stop.venueZh : stop.venueEn}</span>
+                      <span class="drill-stars">${cleared ? '🏆' : unlocked ? '▶' : '🔒'}</span>
+                    </div>
+                    <div class="drill-goal">${zh ? stop.subtitleZh : stop.subtitleEn}</div>
+                  </button>`;
+              }).join('')}
+            </div>
+            <div class="stats-strip" style="margin-bottom:8px">
+              <span>${zh ? '总局/胜局' : 'Frames'}: <b>${stats.framesWon}/${stats.framesPlayed}</b></span>
+              <span>${zh ? '总进球率' : 'Accuracy'}: <b>${careerAcc}%</b></span>
+              <span>${zh ? '最长连清' : 'Best Run'}: <b>${stats.longestRunOut}</b></span>
+              <span>${zh ? '清台/单杆最高' : 'B&R / High'}: <b>${stats.breakAndRuns} / ${stats.highestSnookerBreak}</b></span>
+            </div>
+            <label class="sec-label">${zh ? `生涯成就 (${unlockedMilestones.size}/${CAREER_MILESTONES.length})` : `Milestones (${unlockedMilestones.size}/${CAREER_MILESTONES.length})`}</label>
+            <div class="milestone-grid">
+              ${CAREER_MILESTONES.map((m) => {
+                const done = unlockedMilestones.has(m.id);
+                return `
+                  <div class="milestone-chip ${done ? 'unlocked' : ''}">
+                    <div class="milestone-chip-title">${m.icon} ${zh ? m.titleZh : m.titleEn}</div>
+                    <div class="milestone-chip-desc">${zh ? m.descZh : m.descEn}</div>
+                  </div>`;
+              }).join('')}
+            </div>
+          `
+          : activeTab === 'drills'
+            ? `
             <p class="brand-sub" style="margin-bottom:6px">${
               zh
                 ? '9 关专题训练 · 关完整辅助线或在「职业模拟/VP4 硬核」下通关可获 ★★★ 大师星'
@@ -164,15 +213,34 @@ export class MenuModal {
               </div>
 
               <div class="menu-section ${draft.opponentType !== 'ai' ? 'dimmed' : ''}">
-                <label class="sec-label">${zh ? 'AI 难度分级' : 'AI Tier'}</label>
-                <div class="seg-row" data-field="aiDifficulty">
-                  <button class="seg-btn ${draft.aiDifficulty === 'novice' ? 'active' : ''}" data-val="novice">${zh ? '新手' : 'Novice'}</button>
-                  <button class="seg-btn ${draft.aiDifficulty === 'club' ? 'active' : ''}" data-val="club">${zh ? '俱乐部' : 'Club'}</button>
-                  <button class="seg-btn ${draft.aiDifficulty === 'pro' ? 'active' : ''}" data-val="pro">${zh ? '职业' : 'Pro'}</button>
-                  <button class="seg-btn ${draft.aiDifficulty === 'master' ? 'active' : ''}" data-val="master">${zh ? '大师' : 'Master'}</button>
+                <label class="sec-label">${zh ? 'AI 对手角色与节奏' : 'AI Persona & Pace'}</label>
+                <div class="seg-row" data-field="aiDifficulty" style="margin-bottom:6px">
+                  <button class="seg-btn ${draft.aiDifficulty === 'novice' ? 'active' : ''}" data-val="novice">${zh ? AI_PERSONAS.novice.nameZh : 'Leo'}</button>
+                  <button class="seg-btn ${draft.aiDifficulty === 'club' ? 'active' : ''}" data-val="club">${zh ? AI_PERSONAS.club.nameZh : 'Chen'}</button>
+                  <button class="seg-btn ${draft.aiDifficulty === 'pro' ? 'active' : ''}" data-val="pro">${zh ? AI_PERSONAS.pro.nameZh : 'Lin'}</button>
+                  <button class="seg-btn ${draft.aiDifficulty === 'master' ? 'active' : ''}" data-val="master">${zh ? AI_PERSONAS.master.nameZh : 'Gu'}</button>
+                </div>
+                <div class="seg-row" data-field="aiPace">
+                  <button class="seg-btn ${draft.aiPace === 'normal' ? 'active' : ''}" data-val="normal">${zh ? '自然思考节奏' : 'Normal Pace'}</button>
+                  <button class="seg-btn ${draft.aiPace === 'fast' ? 'active' : ''}" data-val="fast">${zh ? '快速出杆' : 'Fast AI'}</button>
                 </div>
               </div>
 
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '赛制（抢局 / 开球 / 45秒限时）' : 'Match Format (Race / Break / Clock)'}</label>
+                <div class="seg-row" data-field="raceTo" style="margin-bottom:6px">
+                  <button class="seg-btn ${draft.raceTo === 1 ? 'active' : ''}" data-val="1">${zh ? '单局' : '1F'}</button>
+                  <button class="seg-btn ${draft.raceTo === 3 ? 'active' : ''}" data-val="3">${zh ? '抢3' : 'R3'}</button>
+                  <button class="seg-btn ${draft.raceTo === 5 ? 'active' : ''}" data-val="5">${zh ? '抢5' : 'R5'}</button>
+                  <button class="seg-btn ${draft.raceTo === 7 ? 'active' : ''}" data-val="7">${zh ? '抢7' : 'R7'}</button>
+                  <button class="seg-btn ${draft.raceTo === 9 ? 'active' : ''}" data-val="9">${zh ? '抢9' : 'R9'}</button>
+                </div>
+                <div class="seg-row">
+                  <button class="seg-btn ${draft.breakFormat === 'alternate' ? 'active' : ''}" id="m-brk-alt">${zh ? '轮流开球' : 'Alt Break'}</button>
+                  <button class="seg-btn ${draft.breakFormat === 'winner' ? 'active' : ''}" id="m-brk-win">${zh ? '胜者开球' : 'Win Break'}</button>
+                  <button class="seg-btn ${draft.shotClockEnabled ? 'active' : ''}" id="m-clock">${zh ? '45秒计时:' : '45s:'}${draft.shotClockEnabled ? (zh ? '开' : 'On') : (zh ? '关' : 'Off')}</button>
+                </div>
+              </div>
               <div class="menu-section">
                 <label class="sec-label">${zh ? '击球操控方式 (M 键随时切换)' : 'Stroke Mode (Key M)'}</label>
                 <div class="seg-row" data-field="strokeMode">
@@ -257,8 +325,11 @@ export class MenuModal {
               </div>
 
               <div class="menu-section inline-row">
-                <label class="sec-label">${zh ? '物理音效' : 'Audio'}</label>
-                <button class="seg-btn ${draft.soundEnabled ? 'active' : ''}" id="m-sound">${draft.soundEnabled ? (zh ? '已开启' : 'On') : (zh ? '已静音' : 'Muted')}</button>
+                <label class="sec-label">${zh ? '物理音效与球房底噪' : 'Audio & Ambience'}</label>
+                <div style="display:flex;gap:6px">
+                  <button class="seg-btn ${draft.soundEnabled ? 'active' : ''}" id="m-sound">${draft.soundEnabled ? (zh ? '音效:开' : 'SFX:On') : (zh ? '静音' : 'Muted')}</button>
+                  <button class="seg-btn ${draft.ambienceEnabled ? 'active' : ''}" id="m-ambience">${draft.ambienceEnabled ? (zh ? '环境音:开' : 'Amb:On') : (zh ? '环境音:关' : 'Amb:Off')}</button>
+                </div>
               </div>
             </div>
 
@@ -286,10 +357,10 @@ export class MenuModal {
 
             <div class="menu-tabs">
               <button class="menu-tab ${activeTab === 'match' ? 'active' : ''}" data-tab="match">${zh ? '快速对战' : 'Quick Match'}</button>
-              <button class="menu-tab ${activeTab === 'practice' ? 'active' : ''}" data-tab="practice">${zh ? '自由练习沙盒' : 'Practice Sandbox'}</button>
+              <button class="menu-tab ${activeTab === 'career' ? 'active' : ''}" data-tab="career">${zh ? '生涯巡回与成就' : 'Career & Stats'}</button>
+              <button class="menu-tab ${activeTab === 'practice' ? 'active' : ''}" data-tab="practice">${zh ? '自由练习沙盒' : 'Practice'}</button>
               <button class="menu-tab ${activeTab === 'drills' ? 'active' : ''}" data-tab="drills">${zh ? '9 关专题训练' : '9 Drills'}</button>
             </div>
-
             ${bodyHtml}
           </div>
         </div>
@@ -299,6 +370,14 @@ export class MenuModal {
         tabBtn.addEventListener('click', () => {
           activeTab = tabBtn.dataset.tab as MenuTab;
           render();
+        });
+      });
+
+      this.root.querySelectorAll<HTMLButtonElement>('.career-card').forEach((card) => {
+        card.addEventListener('click', () => {
+          const stopId = card.dataset.career!;
+          this.hide();
+          this.cb.onStartCareerStop(stopId, draft);
         });
       });
 
@@ -314,7 +393,6 @@ export class MenuModal {
         this.hide();
         this.cb.onStartPractice(draft);
       });
-
       this.root.querySelector('#m-lang')?.addEventListener('click', () => {
         draft.language = draft.language === 'zh' ? 'en' : 'zh';
         render();
@@ -327,6 +405,8 @@ export class MenuModal {
             if (field === 'mode') draft.mode = val as GameMode;
             else if (field === 'opponentType') draft.opponentType = val as OpponentType;
             else if (field === 'aiDifficulty') draft.aiDifficulty = val as AIDifficulty;
+            else if (field === 'aiPace') draft.aiPace = val as AIPace;
+            else if (field === 'raceTo') draft.raceTo = Number(val) as RaceTarget;
             else if (field === 'strokeMode') draft.strokeMode = val as StrokeMode;
             else if (field === 'feltTheme') draft.feltTheme = val as FeltTheme;
             else if (field === 'aimAssist') {
@@ -374,6 +454,22 @@ export class MenuModal {
         draft.soundEnabled = !draft.soundEnabled;
         render();
       });
+      this.root.querySelector('#m-ambience')?.addEventListener('click', () => {
+        draft.ambienceEnabled = !draft.ambienceEnabled;
+        render();
+      });
+      this.root.querySelector('#m-brk-alt')?.addEventListener('click', () => {
+        draft.breakFormat = 'alternate';
+        render();
+      });
+      this.root.querySelector('#m-brk-win')?.addEventListener('click', () => {
+        draft.breakFormat = 'winner';
+        render();
+      });
+      this.root.querySelector('#m-clock')?.addEventListener('click', () => {
+        draft.shotClockEnabled = !draft.shotClockEnabled;
+        render();
+      });
       this.root.querySelector('#m-doublehit')?.addEventListener('click', () => {
         draft.enforceDoubleHit = !draft.enforceDoubleHit;
         draft.realismPreset = 'custom';
@@ -384,7 +480,6 @@ export class MenuModal {
         draft.realismPreset = 'custom';
         render();
       });
-
       this.root.querySelector('#m-resume')?.addEventListener('click', () => {
         const modeChanged = draft.mode !== settings.mode || draft.opponentType !== settings.opponentType;
         this.hide();
@@ -443,18 +538,44 @@ export class MenuModal {
     reason: string;
     scoreLine: string;
     language: Language;
+    isMatchOver?: boolean;
+    nextLabelZh?: string;
+    nextLabelEn?: string;
+    summaryStats?: Array<{ labelZh: string; labelEn: string; value: string }>;
   }): void {
     const zh = params.language === 'zh';
+    const statsHtml =
+      params.summaryStats && params.summaryStats.length > 0
+        ? `<div class="summary-stats-grid">
+            ${params.summaryStats
+              .map(
+                (s) => `
+              <div class="summary-stat-box">
+                <div class="summary-stat-val">${s.value}</div>
+                <div class="summary-stat-lbl">${zh ? s.labelZh : s.labelEn}</div>
+              </div>`
+              )
+              .join('')}
+          </div>`
+        : '';
+    const btnText = params.isMatchOver
+      ? zh
+        ? params.nextLabelZh ?? '开始新赛局'
+        : params.nextLabelEn ?? 'New Match'
+      : zh
+        ? params.nextLabelZh ?? '下一局'
+        : params.nextLabelEn ?? 'Next Frame';
     this.root.classList.add('visible');
     this.root.innerHTML = `
       <div class="modal-backdrop">
-        <div class="modal-card decision-card">
-          <div class="win-crown">★</div>
+        <div class="modal-card decision-card" style="max-width:460px">
+          <div class="win-crown">${params.isMatchOver ? '🏆' : '★'}</div>
           <h2 class="dec-title">${params.winnerLabel}</h2>
           <p class="dec-detail">${params.reason}</p>
           <div class="win-score">${params.scoreLine}</div>
+          ${statsHtml}
           <div class="modal-footer">
-            <button class="btn-primary" id="f-next">${zh ? '再来一局' : 'Next Frame'}</button>
+            <button class="btn-primary" id="f-next">${btnText}</button>
           </div>
         </div>
       </div>
@@ -465,7 +586,6 @@ export class MenuModal {
       this.cb.onNextFrame();
     });
   }
-
   public showSetupsModal(setups: SavedTableSetup[], language: Language): void {
     const zh = language === 'zh';
     this.root.classList.add('visible');

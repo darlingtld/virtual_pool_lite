@@ -24,6 +24,9 @@ export class SoundEngine {
   private rollActive = false;
   private lastRollUpdateMs = 0;
   private enabled = true;
+  private ambienceEnabled = false;
+  private ambienceGain: GainNode | null = null;
+  private ambienceStarted = false;
   private activeVoices = 0;
   private readonly maxVoices = 16;
   private readonly lastPairTime = new Map<string, number>();
@@ -40,9 +43,65 @@ export class SoundEngine {
     }
     if (!enabled) {
       this.stopRollingSound();
+      this.updateAmbienceGain();
+    } else {
+      this.updateAmbienceGain();
     }
   }
 
+  public setAmbienceEnabled(enabled: boolean): void {
+    this.ambienceEnabled = enabled;
+    this.updateAmbienceGain();
+  }
+
+  private updateAmbienceGain(): void {
+    if (!this.ctx || !this.masterGain) return;
+    if (this.ambienceEnabled && this.enabled) {
+      if (!this.ambienceStarted && this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        src.loop = true;
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 340;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 55;
+        const g = this.ctx.createGain();
+        g.gain.value = 0;
+        src.connect(hp);
+        hp.connect(lp);
+        lp.connect(g);
+        g.connect(this.masterGain);
+        src.start();
+        this.ambienceGain = g;
+        this.ambienceStarted = true;
+      }
+      if (this.ambienceGain) {
+        this.ambienceGain.gain.setTargetAtTime(0.026, this.ctx.currentTime, 0.35);
+      }
+    } else if (this.ambienceGain) {
+      this.ambienceGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.25);
+    }
+  }
+
+  public playClockTick(urgent: boolean): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx || !this.dryBus) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(urgent ? 1280 : 940, now);
+    osc.frequency.exponentialRampToValueAtTime(urgent ? 620 : 480, now + 0.045);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(urgent ? 0.14 : 0.08, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(g);
+    g.connect(this.dryBus);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
   public unlock(): void {
     if (typeof window === 'undefined') return;
     if (!this.ctx) {
