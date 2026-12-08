@@ -45,8 +45,12 @@ The lateral accuracy of the player's push-pull stroke path; off-axis lateral mov
 _Avoid_: Aim wobble, mouse jitter penalty
 
 **Cue Kit**:
-The player's selectable set of specialized cues — Play Cue, Break Cue, and Jump Cue — each carrying distinct weight, tip hardness, and shaft deflection (squirt) properties.
+The player's selectable set of specialized cue slots — Play Cue, Break Cue, and Jump Cue — carried into a match.
 _Avoid_: Weapon loadout, cue skins
+
+**Cue Model**:
+A specific playable cue design equipped into a compatible Cue Kit slot, pairing a crafted physical appearance with authentic shaft, tip, and deflection characteristics.
+_Avoid_: Cue skin, cosmetic stick
 
 **Chalk Wear**:
 The gradual depletion of tip friction across off-center strikes, raising miscue probability until the player re-chalks the cue tip.
@@ -85,3 +89,9 @@ _Avoid_: Turn timer, rush mode
 **Break & Run**:
 Clearing an entire rack from the opening break shot in a single unbroken inning without relinquishing the table.
 _Avoid_: Perfect game, one-visit sweep
+
+### Venues & Atmosphere
+
+**Venue**:
+A complete billiard hall environment pairing room architecture, overhead lighting, scenic backdrop, and ambient acoustics, while allowing independent cloth color selection.
+_Avoid_: Skybox, room skin, background theme
