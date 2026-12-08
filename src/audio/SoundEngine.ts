@@ -258,7 +258,10 @@ export class SoundEngine {
 
       switch (imp.type) {
         case 'cue_hit':
-          this.playCueHit(imp.speed, pan);
+          this.playCueHit(imp.speed, pan, false);
+          break;
+        case 'cue_hit_phenolic':
+          this.playCueHit(imp.speed, pan, true);
           break;
         case 'miscue':
           this.playMiscue(imp.speed, pan);
@@ -304,7 +307,7 @@ export class SoundEngine {
   /**
    * Realistic chalked leather cue tip + hard maple shaft strike
    */
-  private playCueHit(speed: number, pan: number): void {
+  private playCueHit(speed: number, pan: number, isPhenolic: boolean = false): void {
     const ctx = this.ctx!;
     const out = this.createPannedOutput(pan);
     const now = ctx.currentTime;
@@ -348,19 +351,68 @@ export class SoundEngine {
       osc.stop(now + decay + 0.005);
     }
 
-    // 3. Tiny crisp phenolic contact click at t=0
+    // 3. Crisp phenolic contact click at t=0 (much brighter & sharper on Break/Jump phenolic tips!)
     if (this.impulseClickBuffer) {
       const click = ctx.createBufferSource();
       click.buffer = this.impulseClickBuffer;
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = 2600 + norm * 3200;
+      lp.frequency.value = isPhenolic ? 5800 + norm * 4200 : 2600 + norm * 3200;
       const cg = ctx.createGain();
-      cg.gain.value = amp * 0.34;
+      cg.gain.value = amp * (isPhenolic ? 0.68 : 0.34);
       click.connect(lp);
       lp.connect(cg);
       cg.connect(out);
       click.start(now);
+    }
+    if (isPhenolic) {
+      const snap = ctx.createOscillator();
+      snap.type = 'sine';
+      snap.frequency.setValueAtTime(3400 + Math.random() * 240, now);
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(amp * 0.24, now);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.011);
+      snap.connect(sg);
+      sg.connect(out);
+      snap.start(now);
+      snap.stop(now + 0.015);
+    }
+  }
+
+  /**
+   * Grainy chalk-on-leather scrape triggered exclusively when player presses K / clicks chalk icon (~0.38s)
+   */
+  public playChalkScrape(): void {
+    if (!this.enabled) return;
+    this.unlock();
+    if (!this.ctx || !this.noiseBuffer || !this.dryBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const out = this.createPannedOutput(0.25);
+    this.trackVoice(0.42);
+
+    const strokes: Array<[number, number, number]> = [
+      [0.0, 0.095, 3100],
+      [0.125, 0.105, 3650],
+      [0.255, 0.095, 3350],
+    ];
+    for (const [offset, dur, freq] of strokes) {
+      const t = now + offset;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq, t);
+      bp.frequency.linearRampToValueAtTime(freq + 900, t + dur);
+      bp.Q.value = 3.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.24, t + dur * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(out);
+      src.start(t, Math.random() * 0.8, dur + 0.02);
     }
   }
 

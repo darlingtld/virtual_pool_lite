@@ -14,6 +14,7 @@ import {
   type CushionGeometry,
 } from './cushionGeometry';
 import { TABLE_SPECS } from './tableSpecs';
+import { resolveCueProfile } from './cueKit';
 
 const GRAVITY = 9.80665;
 const SLIP_EPS = 1e-4;
@@ -270,21 +271,27 @@ export class PhysicsWorld {
       }
     }
 
+    const cueProfile = resolveCueProfile(strike.cueType ?? 'play_cue', Boolean(strike.lowDeflectionShaft));
+    const maxSafeTip = Math.min(
+      cueProfile.maxSafeTipR,
+      strike.safeTipRadius !== undefined ? strike.safeTipRadius : MAX_TIP_OFFSET
+    );
+
     let tipX = strike.tipX;
     let tipY = strike.tipY;
     const tipNorm = Math.hypot(tipX, tipY);
 
-    let effectiveSpeed = clampedSpeed;
+    let effectiveSpeed = Math.min(12.2, clampedSpeed * cueProfile.speedScale);
     let launchYaw = strike.yaw;
 
-    if (tipNorm > MAX_TIP_OFFSET) {
-      // Miscue: leather tip slips off phenolic ball edge
+    if (tipNorm > maxSafeTip) {
+      // Miscue: tip slips off phenolic ball edge (triggered earlier when chalk wears down or on Break/Jump hard tips)
       this.shotEvents.miscue = true;
       const deflectSign = tipX !== 0 ? Math.sign(tipX) : this.nextRand() > 0.5 ? 1 : -1;
       const deflectRad = ((6 + this.nextRand() * 8) * Math.PI) / 180;
       launchYaw += deflectSign * deflectRad;
       effectiveSpeed *= 0.34;
-      const scale = MAX_TIP_OFFSET / tipNorm;
+      const scale = Math.max(0.25, maxSafeTip) / Math.max(0.01, tipNorm);
       tipX *= scale * 0.45;
       tipY *= scale * 0.45;
 
@@ -297,18 +304,18 @@ export class PhysicsWorld {
         z: cue.z,
       });
     } else {
-      // Rigid-body energy partition: off-center hits divert part of cue momentum into rotation
-      // For cue mass ~0.54kg and ball mass ~0.167kg: F_eff = (1 + m/M) / (1 + m/M + 2.5*m/M * offset^2)
-      const massRatio = this.spec.ballMass / 0.54;
+      // Rigid-body energy partition using actual active cue mass (Play 0.54kg, Break 0.57kg, Jump 0.28kg)
+      const massRatio = this.spec.ballMass / cueProfile.massKg;
       const offCenterSq = tipX * tipX + tipY * tipY;
       const energyPartition = (1 + massRatio) / (1 + massRatio * (1 + 2.5 * offCenterSq));
-      effectiveSpeed = clampedSpeed * Math.sqrt(energyPartition);
+      effectiveSpeed = effectiveSpeed * Math.sqrt(energyPartition);
 
-      // Cue squirt (end-mass deflection opposite to English side, scales gently with tipX)
-      launchYaw -= tipX * SQUIRT_RAD_PER_NORM * Math.cos(elev);
+      // Cue squirt scaled by active shaft profile (standard maple 2.5° vs LD 1.8° vs Break 2.8°)
+      const squirtCoeff = strike.cueType ? cueProfile.squirtRadPerNorm * 0.55 : SQUIRT_RAD_PER_NORM;
+      launchYaw -= tipX * squirtCoeff * Math.cos(elev);
 
       this.shotEvents.impacts.push({
-        type: 'cue_hit',
+        type: cueProfile.tipKind === 'phenolic' ? 'cue_hit_phenolic' : 'cue_hit',
         time: 0,
         ballA: cue.id,
         speed: effectiveSpeed,
@@ -331,10 +338,11 @@ export class PhysicsWorld {
     cue.vx = fx * vHoriz;
     cue.vz = fz * vHoriz;
 
-    // Centered elevated strike bounces off slate as a Jump shot;
-    // off-center elevated strike (|tipX| > 0.25) stays planted on cloth for Massé/Swerve
-    if (elevDeg >= 22 && effectiveSpeed >= 2.5 && Math.abs(tipX) <= 0.25 && tipY <= 0.12) {
-      cue.vy = Math.min(3.2, effectiveSpeed * sinE * 0.48);
+    // Jump shot threshold & vertical impulse governed by active Cue Kit profile:
+    // Jump Cue launches cleanly from elev >= 20° with +45% vertical impulse boost!
+    const minJumpSpeed = cueProfile.type === 'jump_cue' ? 1.8 : 2.5;
+    if (elevDeg >= cueProfile.jumpMinElevDeg && effectiveSpeed >= minJumpSpeed && Math.abs(tipX) <= 0.25 && tipY <= 0.12) {
+      cue.vy = Math.min(3.8, effectiveSpeed * sinE * 0.48 * cueProfile.jumpVyBoost);
     } else {
       cue.vy = 0;
     }

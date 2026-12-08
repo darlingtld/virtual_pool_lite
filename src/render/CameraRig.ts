@@ -17,13 +17,25 @@ export class CameraRig {
   private readonly currentTarget = new THREE.Vector3(0.4, 0.03, 0);
   private readonly desiredPos = new THREE.Vector3();
   private readonly desiredTarget = new THREE.Vector3();
-
   private followAnchorPos = new THREE.Vector3(-2.0, 0.72, 0);
   private followBaseTarget = new THREE.Vector3(0.4, 0.03, 0);
   private followLookYaw = 0;
   private followLookPitchDeg = -14;
   private followUserLooked = false;
 
+  // Target-Ball Sighting camera state (aimYaw stays 100% untouched!)
+  private sightBallPos = new THREE.Vector3(0, 0.03, 0);
+  private sightPocketPos = new THREE.Vector3(1.27, 0.03, -0.635);
+  private sightOrbitOffsetYaw = 0;
+  private sightPitchDeg = 16;
+  private sightDistance = 0.78;
+
+  // Deterministic Shot Replay camera state
+  private replayStanceBallPos = new THREE.Vector3(-0.6, 0.03, 0);
+  private replayStanceYaw = 0;
+  private replayPocketIndex = 2;
+  private replayOrbitOffsetYaw = 0;
+  private replayOrbitPitchOffset = 0;
   private initFollowFromCurrent(): void {
     this.followAnchorPos.copy(this.currentPos);
     this.followBaseTarget.copy(this.currentTarget);
@@ -64,18 +76,64 @@ export class CameraRig {
     this.currentPos.copy(this.desiredPos);
     this.currentTarget.copy(this.desiredTarget);
   }
+  public setTargetSightFocus(ballX: number, ballZ: number, pocketX: number, pocketZ: number, resetOrbit: boolean = true): void {
+    this.sightBallPos.set(ballX, 0.03, ballZ);
+    this.sightPocketPos.set(pocketX, 0.03, pocketZ);
+    if (resetOrbit) {
+      this.sightOrbitOffsetYaw = 0;
+      this.sightPitchDeg = 16;
+      this.sightDistance = 0.78;
+    }
+  }
+
+  public configureReplay(
+    stanceBallX: number,
+    stanceBallZ: number,
+    stanceYaw: number,
+    targetPocketIndex: number,
+    camMode: 'replay_stance' | 'replay_pocket' | 'replay_overhead'
+  ): void {
+    this.replayStanceBallPos.set(stanceBallX, 0.03, stanceBallZ);
+    this.replayStanceYaw = stanceYaw;
+    this.replayPocketIndex = targetPocketIndex;
+    this.replayOrbitOffsetYaw = 0;
+    this.replayOrbitPitchOffset = 0;
+    this.mode = camMode;
+  }
+
+  public setReplayCameraMode(camMode: 'replay_stance' | 'replay_pocket' | 'replay_overhead'): void {
+    this.mode = camMode;
+    this.replayOrbitOffsetYaw = 0;
+    this.replayOrbitPitchOffset = 0;
+  }
 
   public adjustAimPitch(deltaDeg: number): void {
     this.aimPitchDeg = Math.max(6, Math.min(65, this.aimPitchDeg + deltaDeg));
   }
 
   public adjustWalkOrbit(deltaYaw: number, deltaPitchDeg: number): void {
+    if (this.mode === 'target_sight') {
+      this.sightOrbitOffsetYaw += deltaYaw;
+      this.sightPitchDeg = Math.max(6, Math.min(62, this.sightPitchDeg + deltaPitchDeg));
+      return;
+    }
+    if (this.mode === 'replay_stance' || this.mode === 'replay_pocket' || this.mode === 'replay_overhead') {
+      this.replayOrbitOffsetYaw += deltaYaw;
+      this.replayOrbitPitchOffset = Math.max(-22, Math.min(38, this.replayOrbitPitchOffset + deltaPitchDeg));
+      return;
+    }
     this.walkYaw += deltaYaw;
     this.walkPitchDeg = Math.max(10, Math.min(78, this.walkPitchDeg + deltaPitchDeg));
   }
 
   public adjustFirstPersonLook(deltaYaw: number, deltaPitchDeg: number): void {
-    if (this.mode === 'walk') {
+    if (
+      this.mode === 'walk' ||
+      this.mode === 'target_sight' ||
+      this.mode === 'replay_stance' ||
+      this.mode === 'replay_pocket' ||
+      this.mode === 'replay_overhead'
+    ) {
       this.adjustWalkOrbit(deltaYaw, deltaPitchDeg);
       return;
     }
@@ -90,10 +148,12 @@ export class CameraRig {
     if (this.mode === 'aim') {
       const maxD = spec.mode === 'snooker' ? 3.5 : 3.0;
       this.aimDistance = Math.max(0.42, Math.min(maxD, this.aimDistance + delta * 0.16));
+    } else if (this.mode === 'target_sight') {
+      this.sightDistance = Math.max(0.36, Math.min(2.4, this.sightDistance + delta * 0.14));
     } else if (this.mode === 'walk') {
       const maxD = spec.mode === 'snooker' ? 4.8 : 4.2;
       this.walkDistance = Math.max(0.55, Math.min(maxD, this.walkDistance + delta * 0.24));
-    } else if (this.mode === 'overhead') {
+    } else if (this.mode === 'overhead' || this.mode === 'replay_overhead') {
       this.overheadZoom = Math.max(0.42, Math.min(1.38, this.overheadZoom + delta * 0.12));
     } else {
       this.followZoom = Math.max(0.55, Math.min(1.65, this.followZoom + delta * 0.14));
@@ -136,6 +196,58 @@ export class CameraRig {
   ): void {
     if (this.mode === 'aim') {
       this.computeAimGoal(cueBall, aimYaw, spec, this.desiredPos, this.desiredTarget);
+    } else if (this.mode === 'target_sight') {
+      // Stand behind the object ball looking straight down the potting line toward the pocket!
+      const baseYaw = Math.atan2(
+        this.sightPocketPos.z - this.sightBallPos.z,
+        this.sightPocketPos.x - this.sightBallPos.x
+      );
+      const yaw = baseYaw + this.sightOrbitOffsetYaw;
+      const pitchRad = (this.sightPitchDeg * Math.PI) / 180;
+      const horiz = Math.cos(pitchRad) * this.sightDistance;
+      const vert = Math.sin(pitchRad) * this.sightDistance;
+      const fx = Math.cos(yaw);
+      const fz = Math.sin(yaw);
+      this.desiredPos.set(
+        Math.max(-4.45, Math.min(4.45, this.sightBallPos.x - fx * horiz)),
+        Math.max(0.14, Math.min(2.2, 0.04 + vert + 0.06)),
+        Math.max(-3.45, Math.min(3.45, this.sightBallPos.z - fz * horiz))
+      );
+      this.desiredTarget.set(
+        this.sightBallPos.x + fx * 0.65,
+        0.028,
+        this.sightBallPos.z + fz * 0.65
+      );
+    } else if (this.mode === 'replay_pocket') {
+      // Pocket-Cam: positioned just behind target pocket looking back through the jaws!
+      const p = spec.pockets[this.replayPocketIndex] ?? spec.pockets[2];
+      const baseOutYaw = Math.atan2(p.inZ, p.inX) + this.replayOrbitOffsetYaw;
+      const dist = 0.64 * this.followZoom;
+      const pitchRad = ((32 + this.replayOrbitPitchOffset) * Math.PI) / 180;
+      const horiz = Math.cos(pitchRad) * dist;
+      const vert = Math.sin(pitchRad) * dist;
+      this.desiredPos.set(
+        Math.max(-4.45, Math.min(4.45, p.dropX + Math.cos(baseOutYaw) * horiz)),
+        Math.max(0.18, Math.min(2.1, vert + 0.08)),
+        Math.max(-3.45, Math.min(3.45, p.dropZ + Math.sin(baseOutYaw) * horiz))
+      );
+      this.desiredTarget.set(p.mouthX - p.inX * 0.14, 0.02, p.mouthZ - p.inZ * 0.14);
+    } else if (this.mode === 'replay_stance') {
+      const yaw = this.replayStanceYaw + this.replayOrbitOffsetYaw;
+      const dist = 1.05 * this.followZoom;
+      const pitchRad = ((18 + this.replayOrbitPitchOffset) * Math.PI) / 180;
+      const horiz = Math.cos(pitchRad) * dist;
+      const vert = Math.sin(pitchRad) * dist;
+      this.desiredPos.set(
+        Math.max(-4.45, Math.min(4.45, this.replayStanceBallPos.x - Math.cos(yaw) * horiz)),
+        Math.max(0.16, Math.min(2.2, vert + 0.08)),
+        Math.max(-3.45, Math.min(3.45, this.replayStanceBallPos.z - Math.sin(yaw) * horiz))
+      );
+      this.desiredTarget.set(
+        this.replayStanceBallPos.x + Math.cos(this.replayStanceYaw) * 0.55,
+        0.025,
+        this.replayStanceBallPos.z + Math.sin(this.replayStanceYaw) * 0.55
+      );
     } else if (this.mode === 'walk') {
       const pitch = (this.walkPitchDeg * Math.PI) / 180;
       const horiz = Math.cos(pitch) * this.walkDistance;
@@ -146,11 +258,10 @@ export class CameraRig {
         Math.max(-3.45, Math.min(3.45, -Math.sin(this.walkYaw) * horiz))
       );
       this.desiredTarget.set(0, 0.02, 0);
-    } else if (this.mode === 'overhead') {
+    } else if (this.mode === 'overhead' || this.mode === 'replay_overhead') {
       const baseH = spec.mode === 'snooker' ? 3.95 : 2.95;
       const h = baseH * this.overheadZoom;
-      // When zooming in on overhead view, focus smoothly toward cue ball
-      const focusAmt = Math.max(0, Math.min(1, (1.0 - this.overheadZoom) / 0.58));
+      const focusAmt = this.mode === 'replay_overhead' ? 0 : Math.max(0, Math.min(1, (1.0 - this.overheadZoom) / 0.58));
       const fx = cueBall && cueBall.active ? cueBall.x * focusAmt * 0.75 : 0;
       const fz = cueBall && cueBall.active ? cueBall.z * focusAmt * 0.75 : 0;
       this.desiredPos.set(fx, h, fz + 0.02);

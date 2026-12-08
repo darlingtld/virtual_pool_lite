@@ -1,16 +1,28 @@
 import type {
   AIDifficulty,
   AimAssistLevel,
+  BallState,
+  CueStrike,
+  CueType,
   GameMode,
   GamePhase,
   GameSettings,
   HudSnapshot,
   ImpactEvent,
   PlayerStats,
+  ReplayCameraMode,
+  TableSpec,
   TurnDecision,
 } from './types/game';
 import { evaluateCloseBallState, FIXED_DT, PhysicsWorld } from './physics/PhysicsWorld';
 import { resolveTableSpec } from './physics/tableSpecs';
+import {
+  applyChalkWear,
+  clampAimAssistForPreset,
+  computeEffectiveSafeTipRadius,
+  getLegalCuesForMode,
+  type StrokeStraightnessResult,
+} from './physics/cueKit';
 import { computeMinCueElevationDeg } from './physics/cueClearance';
 import { Chinese8BallEngine } from './rules/Chinese8BallEngine';
 import { NineBallEngine } from './rules/NineBallEngine';
@@ -42,6 +54,10 @@ const DEFAULT_SETTINGS: GameSettings = {
   tableCondition: 'tournament',
   clothSpeedOverride: null,
   pocketTightnessOverride: null,
+  realismPreset: 'club',
+  strokeStraightness: 'off',
+  chalkWearMode: 'auto',
+  showTargetHalos: true,
   enforceDoubleHit: false,
   strokeMode: 'vp4_stroke',
   aimAssist: 'full',
@@ -102,6 +118,28 @@ export class GameApp {
     maxFollowMeters: number;
   } | null = null;
 
+  // M2 Cue Kit, Chalk Wear, Stroke Straightness Telemetry, Sighting & Deterministic Replay
+  private activeCue: CueType = 'play_cue';
+  private chalkLevel = 1.0;
+  private straightnessToast: { textZh: string; textEn: string; warn: boolean; untilMs: number } | null = null;
+  private sightBallId: number | null = null;
+  private sightPocketIndex = 2;
+  private sightingWasAlreadyActiveOnDown = false;
+  private lastShotRecord: {
+    initialBalls: BallState[];
+    strike: CueStrike;
+    targetPocketIndex: number;
+    spec: TableSpec;
+  } | null = null;
+  private liveBallsBackup: BallState[] | null = null;
+  private replayWorld: PhysicsWorld | null = null;
+  private readonly replayRates = [0.125, 0.25, 0.5, 1.0];
+  private replayRateIdx = 1; // 0.25x default
+  private replayPaused = false;
+  private replayCamMode: ReplayCameraMode = 'replay_pocket';
+  private replayAccum = 0;
+  private replayElapsed = 0;
+
   private physicsAccum = 0;
   private lastRafMs = 0;
   private simTimeElapsed = 0;
@@ -120,6 +158,14 @@ export class GameApp {
       onToggleRulesHelp: () => this.hud.toggleRulesDrawer(),
       onToggleStrokeMode: () => this.toggleStrokeMode(),
       onCycleAimAssist: () => this.cycleAimAssist(),
+      onCycleCueKit: () => this.cycleCueKit(),
+      onChalkCue: () => this.chalkCue(),
+      onToggleReplay: () => this.toggleReplay(),
+      onReplayPauseToggle: () => {
+        if (this.phase === 'REPLAYING') this.replayPaused = !this.replayPaused;
+      },
+      onReplayRateStep: (delta) => this.stepReplayRate(delta),
+      onReplayCameraSelect: (cam) => this.selectReplayCamera(cam),
       onZoomStep: (delta) => this.cameraRig.adjustZoom(delta, this.world.spec),
       onSpinChange: (tx, ty) => this.controller.setSpin(tx, ty),
       onSpinReset: () => this.controller.resetSpinAndElevation(),
@@ -153,7 +199,10 @@ export class GameApp {
         this.phase !== 'BALL_IN_HAND',
       canZoom: () => this.phase !== 'MENU' && this.phase !== 'DECISION' && this.phase !== 'FRAME_OVER',
       isBallInHand: () => this.phase === 'BALL_IN_HAND',
+      isAimCameraActive: () => this.cameraRig.mode === 'aim',
+      isReplaying: () => this.phase === 'REPLAYING',
       getStrokeMode: () => this.settings.strokeMode,
+      getStrokeStraightnessMode: () => this.settings.strokeStraightness,
       getSensitivity: () => this.settings.sensitivity,
       onUnlockAudio: () => this.sound.unlock(),
       onAimPitchDelta: (d) => this.cameraRig.adjustAimPitch(d),
@@ -161,6 +210,18 @@ export class GameApp {
       onFreeLookDelta: (dy, dp) => this.cameraRig.adjustFirstPersonLook(dy, dp),
       onZoomDelta: (d) => this.cameraRig.adjustZoom(d, this.world.spec),
       onCameraShortcut: (key) => this.handleCameraKey(key),
+      onSightingDown: () => this.handleSightingDown(),
+      onSightingUp: (wasHold) => this.handleSightingUp(wasHold),
+      onSightingCyclePocket: () => this.handleSightingCyclePocket(),
+      onSightingCycleBall: () => this.handleSightingCycleBall(),
+      onToggleReplay: () => this.toggleReplay(),
+      onReplayPauseToggle: () => {
+        if (this.phase === 'REPLAYING') this.replayPaused = !this.replayPaused;
+      },
+      onReplayRateStep: (delta) => this.stepReplayRate(delta),
+      onReplayCameraSelect: (cam) => this.selectReplayCamera(cam),
+      onCycleCueKit: () => this.cycleCueKit(),
+      onChalkCue: () => this.chalkCue(),
       onToggleAimAssist: () => this.cycleAimAssist(),
       onToggleStrokeMode: () => this.toggleStrokeMode(),
       onToggleMenu: () => {
@@ -169,8 +230,8 @@ export class GameApp {
       },
       onToggleRulesHelp: () => this.hud.toggleRulesDrawer(),
       onNominateSnookerColor: (num) => this.engine.setNominatedColor(num),
-      onStrike: (speed, yaw, elev, tipX, tipY) => {
-        this.executeStrike(speed, yaw, elev, tipX, tipY);
+      onStrike: (speed, yaw, elev, tipX, tipY, straightness) => {
+        this.executeStrike(speed, yaw, elev, tipX, tipY, straightness);
       },
       onBallInHandMove: (ndcX, ndcY) => this.handleBallInHandMove(ndcX, ndcY),
       onBallInHandConfirm: () => this.confirmBallInHand(),
@@ -263,15 +324,23 @@ export class GameApp {
   }
 
   public startNewFrame(): void {
+    if (this.phase === 'REPLAYING') this.exitReplay();
     this.modal.hide();
     this.manualPocketCall = null;
     this.predictedPocketCall = null;
     this.isBreakShotFlag = true;
+    this.lastShotRecord = null;
+    this.straightnessToast = null;
+    this.chalkLevel = 1.0;
+    // Smart auto-break: equip Break Cue on Chinese 8-Ball & 9-Ball breaks; Snooker stays Play Cue
+    this.activeCue = this.settings.mode === 'snooker' ? 'play_cue' : 'break_cue';
+    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
     this.sound.resetPocketCounts();
 
     const balls = this.engine.startNewFrame(0);
     this.world.reset(balls);
     this.lounge.syncBalls(this.world.balls, this.world.spec);
+    this.controller.resetSpinAndElevation();
     this.controller.cancelStroke();
     this.cueFollowThrough = null;
     this.controller.setPowerLimit(
@@ -367,7 +436,14 @@ export class GameApp {
   }
 
   private canHumanInteract(): boolean {
-    if (this.phase === 'MENU' || this.phase === 'SIMULATING' || this.phase === 'DECISION' || this.phase === 'FRAME_OVER' || this.phase === 'AI_THINKING') {
+    if (
+      this.phase === 'MENU' ||
+      this.phase === 'SIMULATING' ||
+      this.phase === 'REPLAYING' ||
+      this.phase === 'DECISION' ||
+      this.phase === 'FRAME_OVER' ||
+      this.phase === 'AI_THINKING'
+    ) {
       return false;
     }
     return !this.isAITurn();
@@ -384,13 +460,167 @@ export class GameApp {
   }
 
   private cycleAimAssist(): void {
-    const order: AimAssistLevel[] = ['full', 'ghost', 'off'];
-    const idx = order.indexOf(this.settings.aimAssist);
-    this.settings.aimAssist = order[(idx + 1) % order.length];
+    const allOrder: AimAssistLevel[] =
+      this.settings.realismPreset === 'vp4_hardcore'
+        ? ['off']
+        : this.settings.realismPreset === 'pro_sim'
+          ? ['ghost', 'off']
+          : ['full', 'ghost', 'off'];
+    const idx = allOrder.indexOf(this.settings.aimAssist);
+    this.settings.aimAssist = clampAimAssistForPreset(
+      allOrder[(idx + 1) % allOrder.length],
+      this.settings.realismPreset
+    );
     this.saveSettings();
     this.syncHudNow();
   }
 
+  private cycleCueKit(): void {
+    const legal = getLegalCuesForMode(this.settings.mode);
+    if (legal.length <= 1) return;
+    const idx = legal.indexOf(this.activeCue);
+    this.activeCue = legal[(idx + 1) % legal.length];
+    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.syncHudNow();
+  }
+
+  private chalkCue(): void {
+    this.chalkLevel = 1.0;
+    this.sound.playChalkScrape();
+    this.syncHudNow();
+  }
+
+  private resolveBestPocketForBall(ball: BallState): number {
+    let bestIdx = 2;
+    let bestDist = Infinity;
+    for (const p of this.world.spec.pockets) {
+      const d = Math.hypot(p.dropX - ball.x, p.dropZ - ball.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = p.index;
+      }
+    }
+    return bestIdx;
+  }
+
+  private applySightFocusToCamera(resetOrbit: boolean): void {
+    const ob =
+      (this.sightBallId !== null ? this.world.getBallById(this.sightBallId) : undefined) ??
+      this.world.balls.find((b) => b.active && !b.pocketed && b.id !== 0);
+    if (!ob) return;
+    this.sightBallId = ob.id;
+    const pk = this.world.spec.pockets[this.sightPocketIndex] ?? this.world.spec.pockets[2];
+    this.cameraRig.setTargetSightFocus(ob.x, ob.z, pk.dropX, pk.dropZ, resetOrbit);
+  }
+
+  private handleSightingDown(): void {
+    if (this.cameraRig.mode === 'target_sight') {
+      this.sightingWasAlreadyActiveOnDown = true;
+      this.cameraRig.setMode('aim', this.world.spec, this.world.getCueBall(), this.controller.state.yaw);
+      return;
+    }
+    this.sightingWasAlreadyActiveOnDown = false;
+    const hud = this.engine.getHudState(this.world.balls);
+    const legalSet = new Set<number>(hud.legalTargetIds);
+    const preferredBall =
+      (this.predictedFirstBallId !== null ? this.world.getBallById(this.predictedFirstBallId) : undefined) ??
+      this.world.balls.find((b) => b.active && !b.pocketed && legalSet.has(b.id)) ??
+      this.world.balls.find((b) => b.active && !b.pocketed && b.id !== 0);
+    if (!preferredBall) return;
+    this.sightBallId = preferredBall.id;
+    this.sightPocketIndex = this.predictedPocketCall ?? this.resolveBestPocketForBall(preferredBall);
+    this.applySightFocusToCamera(true);
+    this.cameraRig.mode = 'target_sight';
+  }
+
+  private handleSightingUp(wasHold: boolean): void {
+    if (wasHold && !this.sightingWasAlreadyActiveOnDown && this.cameraRig.mode === 'target_sight') {
+      this.cameraRig.setMode('aim', this.world.spec, this.world.getCueBall(), this.controller.state.yaw);
+    }
+  }
+
+  private handleSightingCyclePocket(): void {
+    if (this.cameraRig.mode !== 'target_sight') {
+      this.handleSightingDown();
+      return;
+    }
+    this.sightPocketIndex = (this.sightPocketIndex + 1) % this.world.spec.pockets.length;
+    this.applySightFocusToCamera(true);
+  }
+
+  private handleSightingCycleBall(): void {
+    const hud = this.engine.getHudState(this.world.balls);
+    const legalSet = new Set<number>(hud.legalTargetIds);
+    const candidates = this.world.balls.filter(
+      (b) => b.active && !b.pocketed && b.id !== 0 && (legalSet.size === 0 || legalSet.has(b.id))
+    );
+    if (candidates.length === 0) return;
+    const idx = candidates.findIndex((b) => b.id === this.sightBallId);
+    const next = candidates[(idx + 1) % candidates.length];
+    this.sightBallId = next.id;
+    this.sightPocketIndex = this.resolveBestPocketForBall(next);
+    this.applySightFocusToCamera(true);
+    this.cameraRig.mode = 'target_sight';
+  }
+
+  private toggleReplay(): void {
+    if (this.phase === 'REPLAYING') {
+      this.exitReplay();
+      return;
+    }
+    if (!this.lastShotRecord || this.phase === 'SIMULATING' || this.phase === 'MENU') return;
+    this.liveBallsBackup = this.world.balls.map((b) => ({ ...b }));
+    this.phase = 'REPLAYING';
+    this.replayPaused = false;
+    this.replayRateIdx = 1; // 0.25x slow-mo default
+    this.replayCamMode = 'replay_pocket';
+    this.startReplayPass();
+    this.syncHudNow();
+  }
+
+  private startReplayPass(): void {
+    if (!this.lastShotRecord) return;
+    const rec = this.lastShotRecord;
+    this.replayWorld = new PhysicsWorld(rec.spec);
+    this.replayWorld.reset(rec.initialBalls);
+    this.replayWorld.applyCueStrike(0, rec.strike);
+    this.replayAccum = 0;
+    this.replayElapsed = 0;
+    const cue0 = rec.initialBalls.find((b) => b.id === 0);
+    this.cameraRig.configureReplay(
+      cue0?.x ?? 0,
+      cue0?.z ?? 0,
+      rec.strike.yaw,
+      rec.targetPocketIndex,
+      this.replayCamMode
+    );
+  }
+
+  private exitReplay(): void {
+    if (this.phase !== 'REPLAYING') return;
+    if (this.liveBallsBackup) {
+      this.world.reset(this.liveBallsBackup);
+      this.liveBallsBackup = null;
+    }
+    this.replayWorld = null;
+    this.phase = 'AIMING';
+    this.cameraRig.setMode('aim', this.world.spec, this.world.getCueBall(), this.controller.state.yaw);
+    this.lounge.syncBalls(this.world.balls, this.world.spec);
+    this.syncHudNow();
+  }
+
+  private stepReplayRate(delta: -1 | 1): void {
+    this.replayRateIdx = Math.max(0, Math.min(this.replayRates.length - 1, this.replayRateIdx + delta));
+    this.syncHudNow();
+  }
+
+  private selectReplayCamera(cam: ReplayCameraMode): void {
+    this.replayCamMode = cam;
+    if (this.phase === 'REPLAYING') {
+      this.cameraRig.setReplayCameraMode(cam);
+      this.syncHudNow();
+    }
+  }
   private handleCameraKey(key: 'v' | 'o' | 'c'): void {
     const cue = this.world.getCueBall();
     if (key === 'v') {
@@ -467,9 +697,11 @@ export class GameApp {
     yaw: number,
     elevationDeg: number,
     tipX: number,
-    tipY: number
+    tipY: number,
+    straightness?: StrokeStraightnessResult
   ): void {
     if (this.phase !== 'AIMING' && this.phase !== 'STROKE' && this.phase !== 'AI_THINKING') return;
+    const isHumanShot = this.phase !== 'AI_THINKING';
 
     // Auto-resolve called pocket / snooker color / free ball if not manually overridden
     const hud = this.engine.getHudState(this.world.balls);
@@ -497,15 +729,66 @@ export class GameApp {
     const strikeBallY = cue?.y ?? this.world.spec.ballRadius;
     const strikeBallZ = cue?.z ?? 0;
 
-    const ok = this.world.applyCueStrike(0, {
+    const activeCueForShot: CueType = isHumanShot
+      ? this.activeCue
+      : this.isBreakShotFlag && this.settings.mode !== 'snooker'
+        ? 'break_cue'
+        : 'play_cue';
+    const safeTipR = isHumanShot
+      ? computeEffectiveSafeTipRadius(this.chalkLevel, activeCueForShot)
+      : 0.78;
+
+    const strikePayload: CueStrike = {
       yaw,
       elevationDeg: physicalElev,
       speed,
       tipX,
       tipY,
-      enforceDoubleHit: this.settings.enforceDoubleHit,
-    });
+      cueType: activeCueForShot,
+      safeTipRadius: safeTipR,
+      enforceDoubleHit: isHumanShot ? this.settings.enforceDoubleHit : false,
+    };
+
+    // Capture deterministic replay snapshot BEFORE mutating physics world (works for both human & AI!)
+    const initialBallsSnapshot = this.world.balls.map((b) => ({ ...b }));
+    const ok = this.world.applyCueStrike(0, strikePayload);
     if (!ok) return;
+
+    this.lastShotRecord = {
+      initialBalls: initialBallsSnapshot,
+      strike: { ...strikePayload },
+      targetPocketIndex: this.manualPocketCall ?? this.predictedPocketCall ?? 2,
+      spec: this.world.spec,
+    };
+
+    // Apply Chalk Wear & display 1.8s Stroke Straightness telemetry on human strikes
+    if (isHumanShot) {
+      this.chalkLevel = applyChalkWear(
+        this.chalkLevel,
+        tipX,
+        tipY,
+        this.settings.chalkWearMode,
+        activeCueForShot
+      );
+      if (straightness && this.settings.strokeStraightness !== 'off') {
+        const absDeg = Math.abs(straightness.errorDeg);
+        const warn = absDeg >= 0.35;
+        const dirZh = straightness.errorDeg >= 0 ? '偏右' : '偏左';
+        const dirEn = straightness.errorDeg >= 0 ? 'Right' : 'Left';
+        this.straightnessToast = {
+          textZh:
+            absDeg < 0.08
+              ? `✓ 出杆直度 ${straightness.straightnessPct}%`
+              : `出杆${dirZh} ${absDeg.toFixed(1)}° (直度 ${straightness.straightnessPct}%)`,
+          textEn:
+            absDeg < 0.08
+              ? `✓ Straightness ${straightness.straightnessPct}%`
+              : `Stroke ${dirEn} ${absDeg.toFixed(1)}° (${straightness.straightnessPct}%)`,
+          warn,
+          untilMs: performance.now() + 1850,
+        };
+      }
+    }
 
     this.cueFollowThrough = {
       elapsed: 0,
@@ -530,6 +813,15 @@ export class GameApp {
   }
   private finishShotSimulation(): void {
     const events = this.world.getShotEvents();
+    // Update replay target pocket if an actual object ball was potted!
+    if (this.lastShotRecord && events.pottedBalls.length > 0) {
+      this.lastShotRecord.targetPocketIndex = events.pottedBalls[0].pocketIndex;
+    }
+    // Auto-return to Play Cue after Break or Jump shots so player never miscues on the next shot
+    if (this.activeCue === 'break_cue' || this.activeCue === 'jump_cue') {
+      this.activeCue = 'play_cue';
+      this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    }
     this.stats.potsTotal += events.pottedBalls.length;
 
     const hudBefore = this.engine.getHudState(this.world.balls);
@@ -539,7 +831,6 @@ export class GameApp {
       this.manualPocketCall ?? this.predictedPocketCall,
       hudBefore.isFreeBall ? this.predictedFirstBallId : undefined
     );
-
     this.manualPocketCall = null;
     this.predictedPocketCall = null;
 
@@ -678,29 +969,70 @@ export class GameApp {
     this.syncHudNow();
   }
 
-  private syncHudNow(): void {
-    const hud = this.engine.getHudState(this.world.balls);
-    const aiLabel = AI_LABELS[this.settings.aiDifficulty];
-    const showAim = this.phase === 'AIMING' || this.phase === 'STROKE';
+  private buildHudGuideContext(showAim: boolean, effectiveElev: number) {
+    const now = performance.now();
+    if (this.straightnessToast && now > this.straightnessToast.untilMs) {
+      this.straightnessToast = null;
+    }
     const closeState = showAim
       ? evaluateCloseBallState(
           this.world.balls,
           0,
           this.controller.state.yaw,
-          Math.max(this.controller.state.elevationDeg, this.controller.state.effectiveElevationDeg),
+          effectiveElev,
           this.world.spec
         )
       : null;
-    this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en, {
-      balls: this.world.balls,
+    const showJumpPrompt =
+      showAim &&
+      !this.isAITurn() &&
+      this.settings.mode !== 'snooker' &&
+      this.activeCue === 'play_cue' &&
+      effectiveElev >= 24;
+    return {
+      balls: this.phase === 'REPLAYING' && this.replayWorld ? this.replayWorld.balls : this.world.balls,
       phase: this.phase,
+      cameraMode: this.cameraRig.mode,
       isBreakShot: this.isBreakShotFlag,
       aimedBallId: showAim ? this.predictedFirstBallId : null,
       predictedPocketIndex: showAim ? this.predictedPocketCall : null,
       isAITurn: this.isAITurn(),
       doubleHitMinElevDeg: closeState?.doubleHitHazard?.minSafeElevDeg ?? null,
       touchingBallIds: closeState?.touchingBallIds ?? [],
-    });
+      activeCue: this.activeCue,
+      chalkLevel: this.chalkLevel,
+      safeTipRadius: computeEffectiveSafeTipRadius(this.chalkLevel, this.activeCue),
+      showJumpPrompt,
+      straightnessBadge: this.straightnessToast
+        ? {
+            textZh: this.straightnessToast.textZh,
+            textEn: this.straightnessToast.textEn,
+            warn: this.straightnessToast.warn,
+          }
+        : null,
+      hasLastShot: this.lastShotRecord !== null,
+      replay: {
+        active: this.phase === 'REPLAYING',
+        paused: this.replayPaused,
+        rate: this.replayRates[this.replayRateIdx],
+        camMode: this.replayCamMode,
+      },
+    };
+  }
+
+  private syncHudNow(): void {
+    const hud = this.engine.getHudState(this.world.balls);
+    const aiLabel = AI_LABELS[this.settings.aiDifficulty];
+    const showAim = this.phase === 'AIMING' || this.phase === 'STROKE';
+    const effElev = Math.max(this.controller.state.elevationDeg, this.controller.state.effectiveElevationDeg);
+    this.hud.update(
+      hud,
+      this.settings,
+      this.controller.state,
+      aiLabel.zh,
+      aiLabel.en,
+      this.buildHudGuideContext(showAim, effElev)
+    );
   }
 
   private startLoop(): void {
@@ -743,7 +1075,24 @@ export class GameApp {
       }
     }
 
-    if (this.phase === 'SIMULATING') {
+    if (this.phase === 'REPLAYING' && this.replayWorld) {
+      this.sound.stopRollingSound();
+      if (!this.replayPaused) {
+        const rate = this.replayRates[this.replayRateIdx];
+        this.replayAccum += dt * rate;
+        this.replayElapsed += dt * rate;
+        let steps = 0;
+        while (this.replayAccum >= FIXED_DT && steps < 16) {
+          this.replayWorld.step(FIXED_DT);
+          this.replayAccum -= FIXED_DT;
+          steps++;
+        }
+        if ((this.replayElapsed > 0.25 && this.replayWorld.isAtRest()) || this.replayElapsed > 10) {
+          this.startReplayPass(); // Seamless loop until user exits!
+        }
+      }
+      this.lounge.syncBalls(this.replayWorld.balls, this.replayWorld.spec);
+    } else if (this.phase === 'SIMULATING') {
       this.physicsAccum += dt;
       this.simTimeElapsed += dt;
       const impacts: ImpactEvent[] = [];
@@ -762,17 +1111,18 @@ export class GameApp {
         this.sound.stopRollingSound();
         this.finishShotSimulation();
       }
+      this.lounge.syncBalls(this.world.balls, this.world.spec);
     } else {
       this.sound.stopRollingSound();
+      this.lounge.syncBalls(this.world.balls, this.world.spec);
     }
 
-    // Sync 3D scene visuals
-    this.lounge.syncBalls(this.world.balls, this.world.spec);
-    const cue = this.world.getCueBall();
+    const activeBallsForView =
+      this.phase === 'REPLAYING' && this.replayWorld ? this.replayWorld.balls : this.world.balls;
+    const cue = activeBallsForView.find((b) => b.id === 0 || b.kind === 'cue');
     const showAimCue =
       (this.phase === 'AIMING' || this.phase === 'STROKE' || this.phase === 'AI_THINKING') &&
       Boolean(cue && cue.active && !cue.pocketed);
-
     let effectiveElev = this.controller.state.elevationDeg;
     if (cue && showAimCue) {
       const clearance = computeMinCueElevationDeg({
@@ -870,7 +1220,9 @@ export class GameApp {
     }
 
     // 3D cloth target halo rings for legal balls (plus warning ring if aiming at illegal ball)
+    // 3D cloth target halo rings (respects Realism Preset showTargetHalos flag!)
     const showTargetRings =
+      this.settings.showTargetHalos &&
       !this.isAITurn() &&
       !hud.frameOver &&
       (this.phase === 'AIMING' || this.phase === 'STROKE' || this.phase === 'BALL_IN_HAND');
@@ -882,7 +1234,6 @@ export class GameApp {
       showTargetRings,
       performance.now() * 0.001
     );
-
     // Ball-in-hand & pocket call markers
     this.lounge.setBallInHandIndicator(
       this.phase === 'BALL_IN_HAND',
@@ -901,25 +1252,14 @@ export class GameApp {
 
     // Sync lightweight HUD updates
     const aiLabel = AI_LABELS[this.settings.aiDifficulty];
-    const closeState = showAim
-      ? evaluateCloseBallState(
-          this.world.balls,
-          0,
-          this.controller.state.yaw,
-          effectiveElev,
-          this.world.spec
-        )
-      : null;
-    this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en, {
-      balls: this.world.balls,
-      phase: this.phase,
-      isBreakShot: this.isBreakShotFlag,
-      aimedBallId: showAim ? this.predictedFirstBallId : null,
-      predictedPocketIndex: showAim ? this.predictedPocketCall : null,
-      isAITurn: this.isAITurn(),
-      doubleHitMinElevDeg: closeState?.doubleHitHazard?.minSafeElevDeg ?? null,
-      touchingBallIds: closeState?.touchingBallIds ?? [],
-    });
+    this.hud.update(
+      hud,
+      this.settings,
+      this.controller.state,
+      aiLabel.zh,
+      aiLabel.en,
+      this.buildHudGuideContext(showAim, effectiveElev)
+    );
   }
 
   public destroy(): void {

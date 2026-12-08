@@ -1,6 +1,7 @@
 import type {
   AIDifficulty,
   AimAssistLevel,
+  ChalkWearMode,
   ClothSpeedSetting,
   FeltTheme,
   GameMode,
@@ -10,9 +11,12 @@ import type {
   PendingDecision,
   PlayerStats,
   PocketTightnessSetting,
+  RealismPreset,
   StrokeMode,
+  StrokeStraightnessMode,
   TableConditionPreset,
 } from '../types/game';
+import { clampAimAssistForPreset, REALISM_PRESETS } from '../physics/cueKit';
 
 export interface MenuCallbacks {
   onApplySettings: (next: GameSettings, restartFrame: boolean) => void;
@@ -127,9 +131,31 @@ export class MenuModal {
                 </div>
               </div>
 
-              <div class="menu-section inline-row">
-                <label class="sec-label">${zh ? '贴球连击判罚' : 'Double-Hit Foul'}</label>
-                <button class="seg-btn ${draft.enforceDoubleHit ? 'active' : ''}" id="m-doublehit">${draft.enforceDoubleHit ? (zh ? '严格判罚' : 'Strict Foul') : (zh ? '仅预警' : 'Warn Only')}</button>
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '拟真度预设 (Realism Preset)' : 'Realism Preset'}${draft.realismPreset === 'custom' ? (zh ? ' · 自定义' : ' · Custom') : ''}</label>
+                <div class="seg-row" data-field="realismPreset">
+                  <button class="seg-btn ${draft.realismPreset === 'club' ? 'active' : ''}" data-val="club">${zh ? '俱乐部' : 'Club'}</button>
+                  <button class="seg-btn ${draft.realismPreset === 'pro_sim' ? 'active' : ''}" data-val="pro_sim">${zh ? '职业模拟' : 'Pro Sim'}</button>
+                  <button class="seg-btn ${draft.realismPreset === 'vp4_hardcore' ? 'active' : ''}" data-val="vp4_hardcore">${zh ? 'VP4 硬核' : 'VP4 Hardcore'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '拟真单项微调（直度 / 巧粉 / 连击 / 光环）' : 'Realism Overrides'}</label>
+                <div class="seg-row" data-field="strokeStraightness" style="margin-bottom:6px">
+                  <button class="seg-btn ${draft.strokeStraightness === 'off' ? 'active' : ''}" data-val="off">${zh ? '直度:关' : 'Str:Off'}</button>
+                  <button class="seg-btn ${draft.strokeStraightness === 'mild' ? 'active' : ''}" data-val="mild">${zh ? '温和' : 'Mild'}</button>
+                  <button class="seg-btn ${draft.strokeStraightness === 'strict' ? 'active' : ''}" data-val="strict">${zh ? '严格' : 'Strict'}</button>
+                </div>
+                <div class="seg-row" data-field="chalkWearMode" style="margin-bottom:6px">
+                  <button class="seg-btn ${draft.chalkWearMode === 'auto' ? 'active' : ''}" data-val="auto">${zh ? '巧粉:自动' : 'Chalk:Auto'}</button>
+                  <button class="seg-btn ${draft.chalkWearMode === 'manual' ? 'active' : ''}" data-val="manual">${zh ? '手动(K)' : 'Manual(K)'}</button>
+                  <button class="seg-btn ${draft.chalkWearMode === 'manual_steep' ? 'active' : ''}" data-val="manual_steep">${zh ? '严苛磨损' : 'Steep'}</button>
+                </div>
+                <div class="seg-row">
+                  <button class="seg-btn ${draft.enforceDoubleHit ? 'active' : ''}" id="m-doublehit">${zh ? '连击:' : 'DblHit:'}${draft.enforceDoubleHit ? (zh ? '判罚' : 'Foul') : (zh ? '仅预警' : 'Warn')}</button>
+                  <button class="seg-btn ${draft.showTargetHalos ? 'active' : ''}" id="m-halos">${zh ? '光环:' : 'Halos:'}${draft.showTargetHalos ? (zh ? '开' : 'On') : (zh ? '关' : 'Off')}</button>
+                </div>
               </div>
 
               <div class="menu-section">
@@ -182,8 +208,27 @@ export class MenuModal {
             else if (field === 'aiDifficulty') draft.aiDifficulty = val as AIDifficulty;
             else if (field === 'strokeMode') draft.strokeMode = val as StrokeMode;
             else if (field === 'feltTheme') draft.feltTheme = val as FeltTheme;
-            else if (field === 'aimAssist') draft.aimAssist = val as AimAssistLevel;
-            else if (field === 'tableCondition') {
+            else if (field === 'aimAssist') {
+              draft.aimAssist = val as AimAssistLevel;
+              draft.realismPreset = 'custom';
+            } else if (field === 'realismPreset') {
+              const preset = val as Exclude<RealismPreset, 'custom'>;
+              const bundle = REALISM_PRESETS[preset];
+              draft.realismPreset = preset;
+              draft.strokeStraightness = bundle.strokeStraightness;
+              draft.chalkWearMode = bundle.chalkWearMode;
+              draft.enforceDoubleHit = bundle.enforceDoubleHit;
+              draft.showTargetHalos = bundle.showTargetHalos;
+              draft.aimAssist = clampAimAssistForPreset(draft.aimAssist, preset);
+              if (preset === 'vp4_hardcore') draft.aimAssist = 'off';
+              else if (preset === 'pro_sim' && draft.aimAssist === 'full') draft.aimAssist = 'ghost';
+            } else if (field === 'strokeStraightness') {
+              draft.strokeStraightness = val as StrokeStraightnessMode;
+              draft.realismPreset = 'custom';
+            } else if (field === 'chalkWearMode') {
+              draft.chalkWearMode = val as ChalkWearMode;
+              draft.realismPreset = 'custom';
+            } else if (field === 'tableCondition') {
               draft.tableCondition = val as TableConditionPreset;
               draft.clothSpeedOverride = null;
               draft.pocketTightnessOverride = null;
@@ -210,6 +255,12 @@ export class MenuModal {
       });
       this.root.querySelector('#m-doublehit')?.addEventListener('click', () => {
         draft.enforceDoubleHit = !draft.enforceDoubleHit;
+        draft.realismPreset = 'custom';
+        render();
+      });
+      this.root.querySelector('#m-halos')?.addEventListener('click', () => {
+        draft.showTargetHalos = !draft.showTargetHalos;
+        draft.realismPreset = 'custom';
         render();
       });
 

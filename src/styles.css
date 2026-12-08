@@ -472,6 +472,130 @@ body,
   font-weight: 600;
 }
 
+.replay-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  background: rgba(14, 22, 30, 0.88);
+  border: 1px solid rgba(88, 199, 243, 0.6);
+  border-radius: 99px;
+  padding: 4px 10px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.replay-dot {
+  color: #58c7f3;
+  font-size: 11.5px;
+  font-weight: 700;
+  margin-right: 4px;
+}
+
+.replay-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 99px;
+  cursor: pointer;
+}
+
+.replay-btn:hover,
+.replay-btn.active {
+  border-color: #58c7f3;
+  background: rgba(88, 199, 243, 0.22);
+  color: #b7ecff;
+}
+
+.ctx-action-pill {
+  pointer-events: auto;
+  background: rgba(20, 28, 36, 0.84);
+  border: 1px solid rgba(88, 199, 243, 0.55);
+  color: #9de1fb;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 99px;
+  cursor: pointer;
+}
+
+.ctx-action-pill:hover {
+  background: rgba(88, 199, 243, 0.24);
+}
+
+.ctx-action-pill.gold {
+  background: rgba(34, 24, 14, 0.86);
+  border-color: rgba(242, 207, 131, 0.65);
+  color: var(--gold-bright);
+}
+
+.cue-dock-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.straightness-toast {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: rgba(18, 14, 11, 0.88);
+  border: 1px solid rgba(94, 240, 165, 0.55);
+  color: #82f5bc;
+  white-space: nowrap;
+  backdrop-filter: blur(8px);
+}
+
+.straightness-toast.warn {
+  border-color: rgba(244, 183, 64, 0.78);
+  color: #ffd070;
+}
+
+.equip-strip {
+  display: flex;
+  gap: 6px;
+}
+
+.equip-btn {
+  background: var(--glass);
+  border: 1px solid var(--border-gold);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.equip-btn:hover {
+  border-color: var(--gold-bright);
+  color: var(--gold-bright);
+}
+
+.equip-btn.chalk-low {
+  border-color: rgba(244, 183, 64, 0.85);
+  color: #ffd070;
+  background: rgba(84, 52, 16, 0.62);
+}
+
+.equip-btn.chalk-crit {
+  border-color: rgba(255, 92, 92, 0.9);
+  color: #ffb2b0;
+  background: rgba(112, 24, 24, 0.68);
+}
+
+.equip-btn.muted {
+  opacity: 0.72;
+  border-color: rgba(255, 255, 255, 0.14);
+}
 .snooker-color-bar {
   display: flex;
   gap: 6px;

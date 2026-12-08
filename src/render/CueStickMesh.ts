@@ -1,44 +1,60 @@
 import * as THREE from 'three';
+import type { CueType, GameMode } from '../types/game';
 
 export class CueStickMesh {
   public readonly group = new THREE.Group();
   private readonly stickPivot = new THREE.Group();
+  private currentStyleKey = '';
 
   constructor() {
-    this.buildStick();
+    this.setCueStyle('play_cue', 'chinese8', false);
     this.group.add(this.stickPivot);
   }
 
-  private buildStick(): void {
-    // Cue lies along -X from tip at x = 0 back to butt at x = -1.46m
-    // Using cylinders rotated around Z by PI/2 so +Y aligns with -X
+  public setCueStyle(cueType: CueType, mode: GameMode, lowDeflection: boolean = false): void {
+    const key = `${cueType}:${mode === 'snooker' ? 'snooker' : 'pool'}:${lowDeflection ? 'ld' : 'std'}`;
+    if (key === this.currentStyleKey) return;
+    this.currentStyleKey = key;
+
+    while (this.stickPivot.children.length > 0) {
+      const child = this.stickPivot.children[0] as THREE.Mesh;
+      child.geometry?.dispose();
+      if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+      else child.material?.dispose();
+      this.stickPivot.remove(child);
+    }
+
+    const isSnooker = mode === 'snooker';
+    const isBreak = cueType === 'break_cue' && !isSnooker;
+    const isJump = cueType === 'jump_cue' && !isSnooker;
+
     const tipMat = new THREE.MeshStandardMaterial({
-      color: 0x2a699e, // Master blue chalked leather tip
-      roughness: 0.85,
-      metalness: 0.02,
-    });
-    const ferruleMat = new THREE.MeshStandardMaterial({
-      color: 0xf4efe2,
-      roughness: 0.28,
-      metalness: 0.05,
-    });
-    const mapleMat = new THREE.MeshStandardMaterial({
-      color: 0xe2c391,
-      roughness: 0.32,
+      color: isBreak ? 0xb86d28 : isJump ? 0x191a1d : 0x2a699e, // Amber phenolic Break / Dark phenolic Jump / Chalked blue Play
+      roughness: isBreak || isJump ? 0.25 : 0.85,
       metalness: 0.04,
     });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xc89d4c,
-      roughness: 0.25,
-      metalness: 0.85,
+    const ferruleMat = new THREE.MeshStandardMaterial({
+      color: isSnooker ? 0xd0a246 : isBreak ? 0x26211e : 0xf4efe2, // Brass Snooker ferrule / Black Break ferrule / Ivory Play
+      roughness: isSnooker ? 0.24 : 0.28,
+      metalness: isSnooker ? 0.85 : 0.05,
     });
-    const ebonyMat = new THREE.MeshStandardMaterial({
-      color: 0x231713,
+    const shaftMat = new THREE.MeshStandardMaterial({
+      color: isBreak ? 0x292524 : lowDeflection ? 0x212328 : isSnooker ? 0xecd5a7 : 0xe2c391,
+      roughness: isBreak || lowDeflection ? 0.26 : 0.32,
+      metalness: isBreak || lowDeflection ? 0.14 : 0.04,
+    });
+    const jointMat = new THREE.MeshStandardMaterial({
+      color: isJump ? 0xcfd4da : 0xc89d4c, // Quick-release silver joint on Jump Cue
+      roughness: 0.22,
+      metalness: 0.86,
+    });
+    const buttMat = new THREE.MeshStandardMaterial({
+      color: isBreak ? 0x3b1f16 : isJump ? 0x1f2733 : 0x231713,
       roughness: 0.22,
       metalness: 0.08,
     });
     const wrapMat = new THREE.MeshStandardMaterial({
-      color: 0x181514,
+      color: isBreak ? 0x121010 : 0x181514,
       roughness: 0.72,
       metalness: 0.04,
     });
@@ -50,7 +66,6 @@ export class CueStickMesh {
       startX: number,
       mat: THREE.Material
     ): void => {
-      // Cylinder +Y = front, -Y = back; rotating Z by -PI/2 maps +Y to +X
       const geom = new THREE.CylinderGeometry(rFront, rBack, len, 20);
       geom.rotateZ(-Math.PI / 2);
       const mesh = new THREE.Mesh(geom, mat);
@@ -59,26 +74,31 @@ export class CueStickMesh {
       this.stickPivot.add(mesh);
     };
 
-    let x = 0;
-    addPart(0.0056, 0.0061, 0.007, x, tipMat); // leather tip
-    x -= 0.007;
-    addPart(0.0061, 0.0063, 0.022, x, ferruleMat); // ivory ferrule
-    x -= 0.022;
-    addPart(0.0063, 0.0104, 0.71, x, mapleMat); // hard rock maple shaft
-    x -= 0.71;
-    addPart(0.0104, 0.0108, 0.016, x, brassMat); // brass joint collar
-    x -= 0.016;
-    addPart(0.0108, 0.0132, 0.26, x, ebonyMat); // ebony forearm
-    x -= 0.26;
-    addPart(0.0132, 0.0148, 0.30, x, wrapMat); // Irish linen grip wrap
-    x -= 0.3;
-    addPart(0.0148, 0.0156, 0.12, x, ebonyMat); // butt sleeve
-    x -= 0.12;
-    addPart(0.0156, 0.0152, 0.014, x, brassMat); // butt ring
-    x -= 0.014;
-    addPart(0.0152, 0.0135, 0.02, x, wrapMat); // rubber bumper
-  }
+    const tipR = isSnooker ? 0.0047 : isBreak ? 0.0066 : isJump ? 0.0064 : 0.0056;
+    const shaftLen = isJump ? 0.62 : 0.71;
+    const forearmLen = isJump ? 0.16 : 0.26;
+    const wrapLen = isJump ? 0.16 : 0.3;
+    const buttLen = isJump ? 0.07 : 0.12;
 
+    let x = 0;
+    addPart(tipR, tipR + 0.0005, 0.007, x, tipMat);
+    x -= 0.007;
+    addPart(tipR + 0.0005, tipR + 0.0007, isSnooker ? 0.012 : 0.022, x, ferruleMat);
+    x -= isSnooker ? 0.012 : 0.022;
+    addPart(tipR + 0.0007, isBreak ? 0.0112 : 0.0104, shaftLen, x, shaftMat);
+    x -= shaftLen;
+    addPart(isBreak ? 0.0112 : 0.0104, 0.0108, 0.016, x, jointMat);
+    x -= 0.016;
+    addPart(0.0108, 0.0132, forearmLen, x, buttMat);
+    x -= forearmLen;
+    addPart(0.0132, 0.0148, wrapLen, x, wrapMat);
+    x -= wrapLen;
+    addPart(0.0148, 0.0156, buttLen, x, buttMat);
+    x -= buttLen;
+    addPart(0.0156, 0.0152, 0.014, x, jointMat);
+    x -= 0.014;
+    addPart(0.0152, 0.0135, 0.02, x, wrapMat);
+  }
   public updatePose(params: {
     visible: boolean;
     ballX: number;

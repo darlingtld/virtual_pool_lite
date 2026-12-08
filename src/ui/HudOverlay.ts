@@ -1,23 +1,40 @@
 import type {
   AimAssistLevel,
   BallState,
+  CameraMode,
+  CueType,
   GameMode,
   GamePhase,
   GameSettings,
   HudSnapshot,
   Language,
+  ReplayCameraMode,
 } from '../types/game';
 import { powerNormToSpeed, type CueControlState } from '../input/CueController';
+import { CUE_PROFILES } from '../physics/cueKit';
 
 export interface HudGuideContext {
   balls: BallState[];
   phase: GamePhase;
+  cameraMode: CameraMode;
   isBreakShot: boolean;
   aimedBallId: number | null;
   predictedPocketIndex: number | null;
   isAITurn: boolean;
   doubleHitMinElevDeg?: number | null;
   touchingBallIds?: number[];
+  activeCue: CueType;
+  chalkLevel: number; // 0..1
+  safeTipRadius: number; // 0.42..0.78
+  showJumpPrompt: boolean;
+  straightnessBadge?: { textZh: string; textEn: string; warn: boolean } | null;
+  hasLastShot: boolean;
+  replay?: {
+    active: boolean;
+    paused: boolean;
+    rate: number;
+    camMode: ReplayCameraMode;
+  };
 }
 
 export interface HudCallbacks {
@@ -25,6 +42,12 @@ export interface HudCallbacks {
   onToggleRulesHelp: () => void;
   onToggleStrokeMode: () => void;
   onCycleAimAssist: () => void;
+  onCycleCueKit: () => void;
+  onChalkCue: () => void;
+  onToggleReplay: () => void;
+  onReplayPauseToggle: () => void;
+  onReplayRateStep: (delta: -1 | 1) => void;
+  onReplayCameraSelect: (cam: ReplayCameraMode) => void;
   onZoomStep: (delta: number) => void;
   onSpinChange: (tipX: number, tipY: number) => void;
   onSpinReset: () => void;
@@ -52,11 +75,20 @@ export class HudOverlay {
   private snookerColorsEl!: HTMLElement;
   private concedeBtn!: HTMLButtonElement;
   private targetGuideEl!: HTMLElement;
+  private replayBarEl!: HTMLElement;
+  private replayPillBtn!: HTMLButtonElement;
+  private jumpPromptBtn!: HTMLButtonElement;
+  private cueKitBtn!: HTMLButtonElement;
+  private chalkBtn!: HTMLButtonElement;
+  private straightnessToastEl!: HTMLElement;
   private rulesBtn!: HTMLButtonElement;
   private rulesDrawerEl!: HTMLElement;
   private rulesDrawerOpen = false;
   private lastTargetGuideHtml = '';
   private lastRulesSig = '';
+  private lastEquipSig = '';
+  private lastReplayBarSig = '';
+  private lastSafeTipR = 0.78;
   private spinCanvas!: HTMLCanvasElement;
   private elevValueEl!: HTMLElement;
   private powerTrackEl!: HTMLElement;
@@ -109,7 +141,12 @@ export class HudOverlay {
       </div>
 
       <div class="hud-banner-wrap">
-        <div class="hud-banner" id="hud-banner"></div>
+        <div class="hud-banner-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center">
+          <div class="hud-banner" id="hud-banner"></div>
+          <button class="ctx-action-pill hidden" id="hud-replay-pill" title="P">⏪ 回放 (P)</button>
+          <button class="ctx-action-pill gold hidden" id="hud-jump-prompt" title="F">按 F 切换跳球杆</button>
+        </div>
+        <div class="replay-bar hidden" id="hud-replay-bar"></div>
         <div class="target-guide-strip" id="hud-target-guide"></div>
         <div class="snooker-color-bar hidden" id="hud-snooker-colors"></div>
         <button class="hud-concede-btn hidden" id="hud-concede-btn">超分认输</button>
@@ -136,11 +173,18 @@ export class HudOverlay {
           </div>
           <button class="quick-shot-btn" id="hud-quick-shot" title="Space / Click">出杆</button>
         </div>
-        <div class="cue-widget">
-          <canvas id="hud-spin-canvas" width="116" height="116"></canvas>
-          <div class="cue-widget-meta">
-            <span id="hud-elev-val">俯角 3.5°</span>
-            <button class="mini-link" id="hud-spin-reset">归中 (R)</button>
+        <div class="cue-dock-col">
+          <div class="straightness-toast hidden" id="hud-straightness-toast"></div>
+          <div class="equip-strip">
+            <button class="equip-btn" id="hud-cue-btn" title="F 切换球杆">F 打杆</button>
+            <button class="equip-btn" id="hud-chalk-btn" title="K 擦巧粉">K 巧粉 100%</button>
+          </div>
+          <div class="cue-widget">
+            <canvas id="hud-spin-canvas" width="116" height="116"></canvas>
+            <div class="cue-widget-meta">
+              <span id="hud-elev-val">俯角 3.5°</span>
+              <button class="mini-link" id="hud-spin-reset">归中 (R)</button>
+            </div>
           </div>
         </div>
       </div>
@@ -151,6 +195,12 @@ export class HudOverlay {
     this.snookerColorsEl = this.root.querySelector('#hud-snooker-colors')!;
     this.concedeBtn = this.root.querySelector('#hud-concede-btn')!;
     this.targetGuideEl = this.root.querySelector('#hud-target-guide')!;
+    this.replayBarEl = this.root.querySelector('#hud-replay-bar')!;
+    this.replayPillBtn = this.root.querySelector('#hud-replay-pill')!;
+    this.jumpPromptBtn = this.root.querySelector('#hud-jump-prompt')!;
+    this.cueKitBtn = this.root.querySelector('#hud-cue-btn')!;
+    this.chalkBtn = this.root.querySelector('#hud-chalk-btn')!;
+    this.straightnessToastEl = this.root.querySelector('#hud-straightness-toast')!;
     this.rulesBtn = this.root.querySelector('#hud-rules-btn')!;
     this.rulesDrawerEl = this.root.querySelector('#hud-rules-drawer')!;
     this.spinCanvas = this.root.querySelector('#hud-spin-canvas')!;
@@ -171,10 +221,13 @@ export class HudOverlay {
     this.root.querySelector('#hud-zoom-out')!.addEventListener('click', () => this.cb.onZoomStep(1.4));
     this.strokeModeBtn.addEventListener('click', () => this.cb.onToggleStrokeMode());
     this.assistBtn.addEventListener('click', () => this.cb.onCycleAimAssist());
+    this.cueKitBtn.addEventListener('click', () => this.cb.onCycleCueKit());
+    this.jumpPromptBtn.addEventListener('click', () => this.cb.onCycleCueKit());
+    this.chalkBtn.addEventListener('click', () => this.cb.onChalkCue());
+    this.replayPillBtn.addEventListener('click', () => this.cb.onToggleReplay());
     this.root.querySelector('#hud-spin-reset')!.addEventListener('click', () => this.cb.onSpinReset());
     this.concedeBtn.addEventListener('click', () => this.cb.onConcede());
     this.quickShotBtn.addEventListener('click', () => this.cb.onQuickFire());
-    // Interactive Power Slider (click or drag vertical track)
     const updatePowerFromPointer = (e: MouseEvent): void => {
       const rect = this.powerTrackEl.getBoundingClientRect();
       const ratio = 1 - (e.clientY - rect.top) / Math.max(1, rect.height);
@@ -440,23 +493,114 @@ export class HudOverlay {
       this.lastElevText = elevText;
       this.elevValueEl.textContent = elevText;
     }
+    const safeTipR = guide?.safeTipRadius ?? 0.78;
     if (
       Math.abs(cueState.tipX - this.lastTipX) > 0.004 ||
-      Math.abs(cueState.tipY - this.lastTipY) > 0.004
+      Math.abs(cueState.tipY - this.lastTipY) > 0.004 ||
+      Math.abs(safeTipR - this.lastSafeTipR) > 0.004
     ) {
       this.lastTipX = cueState.tipX;
       this.lastTipY = cueState.tipY;
-      this.drawSpinBall(cueState.tipX, cueState.tipY);
+      this.lastSafeTipR = safeTipR;
+      this.drawSpinBall(cueState.tipX, cueState.tipY, safeTipR);
     }
 
-    // Bottom-left compact keybinds
-    const hintsText = isZh
-      ? settings.strokeMode === 'vp4_stroke'
-        ? '左键/S 推拉击球 · 滚轮/Z·X 缩放 · Q/W 调力度 · Shift 精瞄 · 右键/V 环视 · O 俯视 · C 回位 · E 塞球 · B 扎杆 · T 辅助 · H 规则'
-        : '左键/Space 蓄力击球 · 滚轮/Z·X 缩放 · Q/W 调力度 · Shift 精瞄 · 右键/V 环视 · O 俯视 · C 回位 · E 塞球 · B 扎杆 · T 辅助 · H 规则'
-      : settings.strokeMode === 'vp4_stroke'
-        ? 'LMB/S Stroke · Wheel/Z·X Zoom · Q/W Power · Shift Micro · RMB/V Walk · O Top · C Aim · E Spin · B Elev · T Track · H Rules'
-        : 'LMB/Space Charge · Wheel/Z·X Zoom · Q/W Power · Shift Micro · RMB/V Walk · O Top · C Aim · E Spin · B Elev · T Track · H Rules';
+    // Equipment Strip (Cue Kit + Chalk Wear) & Straightness Toast
+    if (guide) {
+      const chalkPct = Math.round(guide.chalkLevel * 100);
+      const isAutoChalk = settings.chalkWearMode === 'auto';
+      const cueProf = CUE_PROFILES[guide.activeCue];
+      const cueText =
+        hud.mode === 'snooker'
+          ? isZh
+            ? '斯诺克杆'
+            : 'Snooker Cue'
+          : isZh
+            ? `F ${cueProf.labelZh}`
+            : `F ${cueProf.labelEn}`;
+      const chalkText = isAutoChalk
+        ? isZh
+          ? '巧粉 自动'
+          : 'Chalk Auto'
+        : isZh
+          ? `K 巧粉 ${chalkPct}%`
+          : `K Chalk ${chalkPct}%`;
+      const sb = guide.straightnessBadge;
+      const equipSig = `${cueText}|${chalkText}|${chalkPct}|${isAutoChalk}|${guide.showJumpPrompt}|${guide.hasLastShot}|${guide.phase}|${sb ? sb.textZh + sb.warn : ''}`;
+      if (equipSig !== this.lastEquipSig) {
+        this.lastEquipSig = equipSig;
+        this.cueKitBtn.textContent = cueText;
+        this.cueKitBtn.classList.toggle('muted', hud.mode === 'snooker');
+        this.chalkBtn.textContent = chalkText;
+        this.chalkBtn.classList.toggle('muted', isAutoChalk);
+        this.chalkBtn.classList.toggle('chalk-low', !isAutoChalk && chalkPct < 45 && chalkPct >= 20);
+        this.chalkBtn.classList.toggle('chalk-crit', !isAutoChalk && chalkPct < 20);
+
+        this.jumpPromptBtn.classList.toggle('hidden', !guide.showJumpPrompt);
+        this.jumpPromptBtn.textContent = isZh ? '按 F 切换跳球杆' : 'Press F for Jump Cue';
+
+        const showReplayPill =
+          guide.hasLastShot && guide.phase !== 'REPLAYING' && guide.phase !== 'SIMULATING' && guide.phase !== 'MENU';
+        this.replayPillBtn.classList.toggle('hidden', !showReplayPill);
+        this.replayPillBtn.textContent = isZh ? '⏪ 回放 (P)' : '⏪ Replay (P)';
+
+        if (sb) {
+          this.straightnessToastEl.textContent = isZh ? sb.textZh : sb.textEn;
+          this.straightnessToastEl.classList.toggle('warn', sb.warn);
+          this.straightnessToastEl.classList.remove('hidden');
+        } else {
+          this.straightnessToastEl.classList.add('hidden');
+        }
+      }
+
+      // Replay control bar
+      const rep = guide.replay;
+      const repSig = rep && rep.active ? `${rep.paused}:${rep.rate}:${rep.camMode}:${lang}` : 'off';
+      if (repSig !== this.lastReplayBarSig) {
+        this.lastReplayBarSig = repSig;
+        if (!rep || !rep.active) {
+          this.replayBarEl.classList.add('hidden');
+        } else {
+          this.replayBarEl.classList.remove('hidden');
+          this.replayBarEl.innerHTML = `
+            <span class="replay-dot">● ${isZh ? '回放' : 'REPLAY'} ${rep.rate}×</span>
+            <button class="replay-btn" id="r-pause">${rep.paused ? (isZh ? '▶ 继续' : '▶ Play') : (isZh ? '⏸ 暂停' : '⏸ Pause')}</button>
+            <button class="replay-btn" id="r-slow">[ -</button>
+            <button class="replay-btn" id="r-fast">+ ]</button>
+            <button class="replay-btn ${rep.camMode === 'replay_stance' ? 'active' : ''}" data-rcam="replay_stance">${isZh ? '1 击球' : '1 Stance'}</button>
+            <button class="replay-btn ${rep.camMode === 'replay_pocket' ? 'active' : ''}" data-rcam="replay_pocket">${isZh ? '2 袋口' : '2 Pocket'}</button>
+            <button class="replay-btn ${rep.camMode === 'replay_overhead' ? 'active' : ''}" data-rcam="replay_overhead">${isZh ? '3 俯视' : '3 Top'}</button>
+            <button class="replay-btn" id="r-exit">${isZh ? '退出 (P)' : 'Exit (P)'}</button>
+          `;
+          this.replayBarEl.querySelector('#r-pause')?.addEventListener('click', () => this.cb.onReplayPauseToggle());
+          this.replayBarEl.querySelector('#r-slow')?.addEventListener('click', () => this.cb.onReplayRateStep(-1));
+          this.replayBarEl.querySelector('#r-fast')?.addEventListener('click', () => this.cb.onReplayRateStep(1));
+          this.replayBarEl.querySelector('#r-exit')?.addEventListener('click', () => this.cb.onToggleReplay());
+          this.replayBarEl.querySelectorAll<HTMLButtonElement>('[data-rcam]').forEach((b) => {
+            b.addEventListener('click', () => this.cb.onReplayCameraSelect(b.dataset.rcam as ReplayCameraMode));
+          });
+        }
+      }
+    }
+
+    // Contextual bottom-left compact keybinds (only shows the 6–7 keys relevant right now!)
+    const isReplay = guide?.phase === 'REPLAYING';
+    const isSighting = guide?.cameraMode === 'target_sight';
+    const hintsText = isReplay
+      ? isZh
+        ? '回放模式：Space 暂停 · [/] 调速 · 1 击球 / 2 袋口 / 3 俯视 · 右键环绕 · P/Esc 退出'
+        : 'Replay: Space Pause · [/] Speed · 1 Stance / 2 Pocket / 3 Top · RMB Orbit · P/Esc Exit'
+      : isSighting
+        ? isZh
+          ? '目标球看线（瞄准已锁定）：Tab 切袋口 · N 切目标球 · 鼠标环绕 · C/G 回趴低姿态'
+          : 'Target Sight (Aim Locked): Tab Pocket · N Ball · Mouse Orbit · C/G Return to Stance'
+        : isZh
+          ? settings.strokeMode === 'vp4_stroke'
+            ? '左键/S 推拉 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
+            : '左键/Space 蓄力 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
+          : settings.strokeMode === 'vp4_stroke'
+            ? 'LMB/S Stroke · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules'
+            : 'LMB/Space Charge · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules';
     if (hintsText !== this.lastHintsText) {
       this.lastHintsText = hintsText;
       this.hintBarEl.textContent = hintsText;
@@ -743,7 +887,7 @@ export class HudOverlay {
     return isZh ? '无辅助' : 'Assist Off';
   }
 
-  private drawSpinBall(tipX: number, tipY: number): void {
+  private drawSpinBall(tipX: number, tipY: number, safeTipR: number = 0.78): void {
     const ctx = this.spinCanvas.getContext('2d');
     if (!ctx) return;
     const w = this.spinCanvas.width;
@@ -777,14 +921,21 @@ export class HudOverlay {
     ctx.lineTo(cx, cy + R);
     ctx.stroke();
 
-    // Miscue boundary ring (0.78 R)
+    // Dynamic miscue boundary ring (visibly shrinks as Chalk wears below 45% or on Break/Jump cues!)
+    const effSafe = Math.max(0.38, Math.min(0.78, safeTipR));
     const tipNorm = Math.hypot(tipX, tipY);
-    const miscueRisk = tipNorm > 0.78;
+    const miscueRisk = tipNorm > effSafe;
+    const isShrunk = effSafe < 0.72;
     ctx.save();
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
-    ctx.arc(cx, cy, R * 0.78, 0, Math.PI * 2);
-    ctx.strokeStyle = miscueRisk ? 'rgba(232, 92, 62, 0.9)' : 'rgba(50, 90, 70, 0.32)';
+    ctx.arc(cx, cy, R * effSafe, 0, Math.PI * 2);
+    ctx.lineWidth = isShrunk ? 1.6 : 1.1;
+    ctx.strokeStyle = miscueRisk
+      ? 'rgba(232, 92, 62, 0.95)'
+      : isShrunk
+        ? 'rgba(232, 154, 42, 0.85)'
+        : 'rgba(50, 90, 70, 0.35)';
     ctx.stroke();
     ctx.restore();
 

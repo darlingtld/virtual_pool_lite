@@ -19,7 +19,23 @@ export type ClothSpeedSetting = 'slow' | 'standard' | 'fast';
 
 export type PocketTightnessSetting = 'club' | 'standard' | 'pro_tight';
 
-export type CameraMode = 'aim' | 'walk' | 'overhead' | 'follow';
+export type RealismPreset = 'club' | 'pro_sim' | 'vp4_hardcore' | 'custom';
+
+export type StrokeStraightnessMode = 'off' | 'mild' | 'strict';
+
+export type ChalkWearMode = 'auto' | 'manual' | 'manual_steep';
+
+export type CueType = 'play_cue' | 'break_cue' | 'jump_cue';
+
+export type ReplayCameraMode = 'replay_stance' | 'replay_pocket' | 'replay_overhead';
+
+export type CameraMode =
+  | 'aim'
+  | 'target_sight'
+  | 'walk'
+  | 'overhead'
+  | 'follow'
+  | ReplayCameraMode;
 
 export type Language = 'zh' | 'en';
 
@@ -87,10 +103,15 @@ export interface CueStrike {
   tipX: number;
   /** Vertical tip offset normalized to ball radius (-0.85..+0.85, + = topspin/follow) */
   tipY: number;
+  /** Active cue type from Cue Kit (defaults to play_cue) */
+  cueType?: CueType;
+  /** Optional low-deflection shaft flag for Play Cue (reduces squirt from 2.5 deg to 1.8 deg) */
+  lowDeflectionShaft?: boolean;
+  /** Effective miscue-safe tip radius after Chalk Wear & Cue Kit scaling (defaults to 0.78) */
+  safeTipRadius?: number;
   /** When true, striking flat inside the Double-Hit hazard zone records a Double-Hit foul */
   enforceDoubleHit?: boolean;
 }
-
 export interface PocketSpec {
   index: number;
   name: string;
@@ -155,7 +176,7 @@ export interface TableSpec {
 }
 
 export interface ImpactEvent {
-  type: 'cue_hit' | 'miscue' | 'ball_ball' | 'cushion' | 'jaw' | 'liner' | 'pocket';
+  type: 'cue_hit' | 'cue_hit_phenolic' | 'miscue' | 'ball_ball' | 'cushion' | 'jaw' | 'liner' | 'pocket';
   time: number;
   ballA: number;
   ballB?: number;
@@ -259,6 +280,7 @@ export type GamePhase =
   | 'AIMING'
   | 'STROKE'
   | 'SIMULATING'
+  | 'REPLAYING'
   | 'DECISION'
   | 'AI_THINKING'
   | 'FRAME_OVER';
@@ -271,6 +293,10 @@ export interface GameSettings {
   tableCondition: TableConditionPreset;
   clothSpeedOverride: ClothSpeedSetting | null;
   pocketTightnessOverride: PocketTightnessSetting | null;
+  realismPreset: RealismPreset;
+  strokeStraightness: StrokeStraightnessMode;
+  chalkWearMode: ChalkWearMode;
+  showTargetHalos: boolean;
   enforceDoubleHit: boolean;
   strokeMode: StrokeMode;
   aimAssist: AimAssistLevel;

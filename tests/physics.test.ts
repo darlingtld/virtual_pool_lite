@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { createBallState, evaluateCloseBallState, FIXED_DT, PhysicsWorld } from '../src/physics/PhysicsWorld';
 import { computeMinCueElevationDeg, getTableRailHeights } from '../src/physics/cueClearance';
 import { computeVP4StrokeSpeed } from '../src/input/CueController';
+import {
+  applyChalkWear,
+  clampAimAssistForPreset,
+  computeEffectiveSafeTipRadius,
+  evaluateStrokeStraightness,
+  getLegalCuesForMode,
+} from '../src/physics/cueKit';
 import { resolveTableSpec, TABLE_SPECS } from '../src/physics/tableSpecs';
 import { Chinese8BallEngine } from '../src/rules/Chinese8BallEngine';
 
@@ -625,5 +632,100 @@ describe('Milestone 1: 3D Pocket Acceptance, Table Condition & Double-Hit', () =
     const frozenState = evaluateCloseBallState([cue, obFrozen], 0, 0, 3, spec);
     expect(frozenState.touchingBallIds).toContain(2);
     expect(frozenState.doubleHitHazard).toBeNull();
+  });
+});
+
+describe('Milestone 2: Realism Presets, Stroke Straightness, Chalk Wear, Cue Kit & Replay Determinism', () => {
+  it('grades VP4 forward-only Stroke Straightness with deadzone and strict vs mild caps', () => {
+    expect(evaluateStrokeStraightness(20, 80, 'off').yawErrorRad).toBe(0);
+    const mildClean = evaluateStrokeStraightness(8, 100, 'mild');
+    expect(mildClean.yawErrorRad).toBe(0);
+    expect(mildClean.straightnessPct).toBeGreaterThanOrEqual(97);
+
+    const strictDrift = evaluateStrokeStraightness(8, 100, 'strict');
+    expect(strictDrift.yawErrorRad).toBeGreaterThan(0);
+    expect(strictDrift.tipXError).toBeGreaterThan(0);
+
+    const mildMax = evaluateStrokeStraightness(100, 100, 'mild');
+    const strictMax = evaluateStrokeStraightness(100, 100, 'strict');
+    expect(Math.abs(mildMax.errorDeg)).toBeCloseTo(1.2, 2);
+    expect(Math.abs(strictMax.errorDeg)).toBeCloseTo(2.5, 2);
+  });
+
+  it('depletes Chalk Wear faster on off-center English and shrinks safe tip radius below 45%', () => {
+    expect(applyChalkWear(1.0, 0.7, 0, 'auto', 'play_cue')).toBe(1.0);
+
+    const afterCenter = applyChalkWear(1.0, 0, 0, 'manual', 'play_cue');
+    const afterHeavySpin = applyChalkWear(1.0, 0.65, 0, 'manual', 'play_cue');
+    expect(afterHeavySpin).toBeLessThan(afterCenter);
+
+    expect(computeEffectiveSafeTipRadius(0.6, 'play_cue')).toBeCloseTo(0.78, 4);
+    expect(computeEffectiveSafeTipRadius(0.2, 'play_cue')).toBeLessThan(0.62);
+    expect(computeEffectiveSafeTipRadius(0.0, 'play_cue')).toBeCloseTo(0.42, 4);
+
+    const world = new PhysicsWorld('nineBall');
+    const R = world.spec.ballRadius;
+    world.reset([createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: 0, z: 0, radius: R })]);
+    world.applyCueStrike(0, {
+      yaw: 0,
+      elevationDeg: 3,
+      speed: 3.0,
+      tipX: 0.65,
+      tipY: 0,
+      cueType: 'play_cue',
+      safeTipRadius: computeEffectiveSafeTipRadius(0.1, 'play_cue'),
+    });
+    expect(world.getShotEvents().miscue).toBe(true);
+  });
+
+  it('differentiates Play, Break (+14% speed), and Jump (elev >= 20° hop) cues and enforces Snooker compliance', () => {
+    expect(getLegalCuesForMode('chinese8')).toEqual(['play_cue', 'break_cue', 'jump_cue']);
+    expect(getLegalCuesForMode('snooker')).toEqual(['play_cue']);
+    expect(clampAimAssistForPreset('full', 'pro_sim')).toBe('ghost');
+    expect(clampAimAssistForPreset('ghost', 'vp4_hardcore')).toBe('off');
+
+    const runCue = (cueType: 'play_cue' | 'break_cue' | 'jump_cue', elev: number) => {
+      const w = new PhysicsWorld('nineBall');
+      const R = w.spec.ballRadius;
+      w.reset([createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: 0, z: 0, radius: R })]);
+      w.applyCueStrike(0, { yaw: 0, elevationDeg: elev, speed: 5.0, tipX: 0, tipY: 0, cueType });
+      return { cue: w.getCueBall()!, ev: w.getShotEvents() };
+    };
+
+    const playRes = runCue('play_cue', 3);
+    const breakRes = runCue('break_cue', 3);
+    expect(breakRes.cue.vx).toBeGreaterThan(playRes.cue.vx * 1.1);
+    expect(breakRes.ev.impacts[0].type).toBe('cue_hit_phenolic');
+
+    const playElev = runCue('play_cue', 22);
+    const jumpElev = runCue('jump_cue', 22);
+    expect(playElev.cue.vy).toBe(0);
+    expect(jumpElev.cue.vy).toBeGreaterThan(0.8);
+  });
+
+  it('replays a recorded shot deterministically in an isolated PhysicsWorld with identical final ball poses', () => {
+    const spec = resolveTableSpec('nineBall', 'tournament');
+    const R = spec.ballRadius;
+    const initial = [
+      createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -0.4, z: 0.05, radius: R }),
+      createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xf4c542, x: 0.2, z: -0.02, radius: R }),
+    ];
+    const strike = { yaw: -0.1, elevationDeg: 4, speed: 3.4, tipX: 0.25, tipY: -0.3, cueType: 'play_cue' as const };
+
+    const live = new PhysicsWorld(spec);
+    live.reset(initial);
+    live.applyCueStrike(0, strike);
+    live.simulateUntilRest(3000, FIXED_DT);
+
+    const replay = new PhysicsWorld(spec);
+    replay.reset(initial);
+    replay.applyCueStrike(0, strike);
+    replay.simulateUntilRest(3000, FIXED_DT);
+
+    for (let i = 0; i < initial.length; i++) {
+      expect(replay.balls[i].x).toBeCloseTo(live.balls[i].x, 9);
+      expect(replay.balls[i].z).toBeCloseTo(live.balls[i].z, 9);
+      expect(replay.balls[i].pocketed).toBe(live.balls[i].pocketed);
+    }
   });
 });

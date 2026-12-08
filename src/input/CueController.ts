@@ -1,5 +1,5 @@
-import type { StrokeMode } from '../types/game';
-
+import type { ReplayCameraMode, StrokeMode, StrokeStraightnessMode } from '../types/game';
+import { evaluateStrokeStraightness, type StrokeStraightnessResult } from '../physics/cueKit';
 interface NativeBridgeHost {
   postMessage(message: { type: 'lockPointer' | 'unlockPointer' }): void;
 }
@@ -81,7 +81,10 @@ export interface CueControllerCallbacks {
   canLookAround: () => boolean;
   canZoom: () => boolean;
   isBallInHand: () => boolean;
+  isAimCameraActive: () => boolean;
+  isReplaying: () => boolean;
   getStrokeMode: () => StrokeMode;
+  getStrokeStraightnessMode: () => StrokeStraightnessMode;
   getSensitivity: () => number;
   onUnlockAudio: () => void;
   onAimPitchDelta: (deltaDeg: number) => void;
@@ -89,12 +92,29 @@ export interface CueControllerCallbacks {
   onFreeLookDelta: (deltaYaw: number, deltaPitchDeg: number) => void;
   onZoomDelta: (delta: number) => void;
   onCameraShortcut: (key: 'v' | 'o' | 'c') => void;
+  onSightingDown: () => void;
+  onSightingUp: (wasHold: boolean) => void;
+  onSightingCyclePocket: () => void;
+  onSightingCycleBall: () => void;
+  onToggleReplay: () => void;
+  onReplayPauseToggle: () => void;
+  onReplayRateStep: (delta: -1 | 1) => void;
+  onReplayCameraSelect: (cam: ReplayCameraMode) => void;
+  onCycleCueKit: () => void;
+  onChalkCue: () => void;
   onToggleAimAssist: () => void;
   onToggleStrokeMode: () => void;
   onToggleMenu: () => void;
   onToggleRulesHelp: () => void;
   onNominateSnookerColor: (colorNumber: number) => void;
-  onStrike: (speed: number, yaw: number, elevationDeg: number, tipX: number, tipY: number) => void;
+  onStrike: (
+    speed: number,
+    yaw: number,
+    elevationDeg: number,
+    tipX: number,
+    tipY: number,
+    straightness?: StrokeStraightnessResult
+  ) => void;
   onBallInHandMove: (ndcX: number, ndcY: number) => void;
   onBallInHandConfirm: () => void;
   onCanvasClick: (ndcX: number, ndcY: number) => void;
@@ -124,15 +144,18 @@ export class CueController {
   private lastPointerX = 0;
   private lastPointerY = 0;
 
-  // VP4 push-pull stroke tracking (1:1 physical cue displacement + 55ms sliding velocity window)
+  // VP4 push-pull stroke tracking (1:1 physical cue displacement + 65ms sliding velocity window)
   private strokePosMeters = 0;
   private swingPeakBackMeters = 0;
   private strokeWasMovingForward = false;
+  private strokeForwardPx = 0;
+  private strokeLateralPx = 0;
   private strokeSamples: Array<{ t: number; pos: number }> = [];
   // Suppresses residual follow-through mouse movement from jerking the camera right after a strike
   private postStrikeLookLockUntilMs = 0;
   private strokeFollowThroughHeld = false;
-
+  private sightingDownAtMs = 0;
+  private sightingPressed = false;
   // Charge bar sweep
   private chargeDir = 1;
 
@@ -318,7 +341,7 @@ export class CueController {
       const deltaMeters = dy * metersPerPx;
       this.strokePosMeters = Math.max(-0.025, Math.min(MAX_BACKSWING_METERS, this.strokePosMeters + deltaMeters));
 
-      // Support natural practice feathering: starting a fresh pullback resets THIS swing's backswing distance
+      // Support natural practice feathering: starting a fresh pullback resets THIS swing's backswing & forward straightness accumulators
       if (deltaMeters > 0.0004) {
         if (this.strokeWasMovingForward) {
           this.swingPeakBackMeters = this.strokePosMeters;
@@ -326,8 +349,13 @@ export class CueController {
         } else if (this.strokePosMeters > this.swingPeakBackMeters) {
           this.swingPeakBackMeters = this.strokePosMeters;
         }
+        this.strokeForwardPx = 0;
+        this.strokeLateralPx = 0;
       } else if (deltaMeters < -0.0004) {
         this.strokeWasMovingForward = true;
+        // Accumulate lateral vs forward drift STRICTLY during final forward delivery!
+        this.strokeForwardPx += Math.max(0, -dy);
+        this.strokeLateralPx += dx;
       }
 
       // Maintain 65ms sliding sample history for noise-free velocity integration across OS event jitter
@@ -367,22 +395,32 @@ export class CueController {
         );
 
         if (strikeSpeed > 0) {
+          const straightness = evaluateStrokeStraightness(
+            this.strokeLateralPx,
+            this.strokeForwardPx,
+            this.cb.getStrokeStraightnessMode()
+          );
+          const finalYaw = this.state.yaw + straightness.yawErrorRad;
+          const finalTipX = Math.max(-0.84, Math.min(0.84, this.state.tipX + straightness.tipXError));
           this.state.chargeRatio = speedToPowerNorm(strikeSpeed);
           this.cancelStroke();
           this.postStrikeLookLockUntilMs = now + 280;
           this.strokeFollowThroughHeld = this.leftMouseDown || this.keys.has('KeyS');
           this.cb.onStrike(
             strikeSpeed,
-            this.state.yaw,
+            finalYaw,
             this.state.elevationDeg,
-            this.state.tipX,
-            this.state.tipY
+            finalTipX,
+            this.state.tipY,
+            straightness
           );
         } else {
           // Gentle slow return cancels cleanly so you can re-address or feather again
           this.strokePosMeters = 0;
           this.swingPeakBackMeters = 0;
           this.strokeWasMovingForward = false;
+          this.strokeForwardPx = 0;
+          this.strokeLateralPx = 0;
           this.strokeSamples.length = 0;
           this.state.pullbackMeters = 0;
           this.state.chargeRatio = 0;
@@ -391,8 +429,8 @@ export class CueController {
       return;
     }
 
-    // 5. Free walk-around orbit (Right-drag)
-    if (this.rightMouseDown) {
+    // 5. Free walk-around / sighting / replay orbit (Right-drag OR any move when outside Aim stance!)
+    if (this.rightMouseDown || !this.cb.isAimCameraActive()) {
       this.cb.onWalkOrbitDelta(dx * 0.0045 * sens, dy * 0.16 * sens);
       return;
     }
@@ -420,6 +458,8 @@ export class CueController {
       this.strokePosMeters = 0;
       this.swingPeakBackMeters = 0;
       this.strokeWasMovingForward = false;
+      this.strokeForwardPx = 0;
+      this.strokeLateralPx = 0;
       this.strokeSamples = [{ t: performance.now(), pos: 0 }];
     } else {
       this.state.isCharging = true;
@@ -640,11 +680,37 @@ export class CueController {
       if (e.code === 'Escape') {
         e.preventDefault();
         this.releaseLock();
-        this.cb.onToggleMenu();
+        if (this.cb.isReplaying()) {
+          this.cb.onToggleReplay();
+        } else {
+          this.cb.onToggleMenu();
+        }
         return;
       }
 
-      // Camera view shortcuts (V/O/C) work even while watching balls roll or AI shooting
+      // Replay-mode dedicated controls (isolated from aiming keys — zero conflict!)
+      if (this.cb.isReplaying()) {
+        if (e.code === 'KeyP' || e.code === 'KeyC') {
+          e.preventDefault();
+          this.cb.onToggleReplay();
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          this.cb.onReplayPauseToggle();
+        } else if (e.code === 'BracketLeft' || e.code === 'Minus') {
+          this.cb.onReplayRateStep(-1);
+        } else if (e.code === 'BracketRight' || e.code === 'Equal') {
+          this.cb.onReplayRateStep(1);
+        } else if (e.code === 'Digit1') {
+          this.cb.onReplayCameraSelect('replay_stance');
+        } else if (e.code === 'Digit2') {
+          this.cb.onReplayCameraSelect('replay_pocket');
+        } else if (e.code === 'Digit3') {
+          this.cb.onReplayCameraSelect('replay_overhead');
+        }
+        return;
+      }
+
+      // Camera view & rules shortcuts work even while watching balls roll or AI shooting
       if (this.cb.canLookAround()) {
         if (e.code === 'KeyV') {
           this.cb.onCameraShortcut('v');
@@ -659,10 +725,49 @@ export class CueController {
           e.preventDefault();
           this.cb.onToggleRulesHelp();
           return;
+        } else if (e.code === 'KeyP') {
+          if (!this.state.isStroking && !this.state.isCharging) {
+            e.preventDefault();
+            this.cb.onToggleReplay();
+          }
+          return;
         }
       }
 
       if (!this.cb.canInteract()) return;
+
+      // Target-Ball Sighting (G dual-mode: tap toggle / hold peek) — strictly blocked mid-stroke!
+      if (e.code === 'KeyG') {
+        if (!this.state.isStroking && !this.state.isCharging && !this.cb.isBallInHand()) {
+          e.preventDefault();
+          this.sightingDownAtMs = performance.now();
+          this.sightingPressed = true;
+          this.cb.onSightingDown();
+        }
+        return;
+      } else if (e.code === 'Tab') {
+        if (!this.state.isStroking && !this.state.isCharging && !this.cb.isBallInHand()) {
+          e.preventDefault();
+          this.cb.onSightingCyclePocket();
+        }
+        return;
+      } else if (e.code === 'KeyN') {
+        if (!this.state.isStroking && !this.state.isCharging && !this.cb.isBallInHand()) {
+          e.preventDefault();
+          this.cb.onSightingCycleBall();
+        }
+        return;
+      } else if (e.code === 'KeyF') {
+        if (!this.state.isStroking && !this.state.isCharging) {
+          this.cb.onCycleCueKit();
+        }
+        return;
+      } else if (e.code === 'KeyK') {
+        if (!this.state.isStroking && !this.state.isCharging) {
+          this.cb.onChalkCue();
+        }
+        return;
+      }
 
       if (e.code === 'KeyT') {
         this.cb.onToggleAimAssist();
@@ -672,9 +777,10 @@ export class CueController {
       } else if (e.code === 'KeyR') {
         this.resetSpinAndElevation();
       } else if (e.code === 'Comma' || e.code === 'Period') {
-        // Dedicated surgical single-step yaw nudge (, = left, . = right; Shift = 0.0011 deg!)
-        const step = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.00002 : 0.0001;
-        this.state.yaw += e.code === 'Period' ? step : -step;
+        if (this.cb.isAimCameraActive()) {
+          const step = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.00002 : 0.0001;
+          this.state.yaw += e.code === 'Period' ? step : -step;
+        }
       } else if (e.code === 'BracketLeft' || e.code === 'Minus' || e.code === 'KeyQ') {
         this.adjustPowerLimit(-0.05);
       } else if (e.code === 'BracketRight' || e.code === 'Equal' || e.code === 'KeyW') {
@@ -691,7 +797,6 @@ export class CueController {
           this.beginStrokeOrCharge();
         }
       } else if (e.code >= 'Digit1' && e.code <= 'Digit6') {
-        // Keys 1-6 nominate Snooker colors Yellow(2)..Black(7)
         const digit = Number(e.code.replace('Digit', ''));
         this.cb.onNominateSnookerColor(digit + 1);
       }
@@ -699,7 +804,11 @@ export class CueController {
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
-      if (e.code === 'KeyS') {
+      if (e.code === 'KeyG' && this.sightingPressed) {
+        this.sightingPressed = false;
+        const heldMs = performance.now() - this.sightingDownAtMs;
+        this.cb.onSightingUp(heldMs >= 220);
+      } else if (e.code === 'KeyS') {
         this.strokeFollowThroughHeld = false;
         if (this.state.isStroking) {
           this.cancelStroke();
@@ -713,6 +822,7 @@ export class CueController {
       this.keys.clear();
       this.leftMouseDown = false;
       this.rightMouseDown = false;
+      this.sightingPressed = false;
       this.releaseLock();
     });
   }
