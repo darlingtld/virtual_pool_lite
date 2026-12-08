@@ -88,6 +88,73 @@ describe('Chinese 8-Ball rules', () => {
     expect(dec.ballInHand).toBe('anywhere');
     expect(dec.nextPlayer).toBe(0);
   });
+  it('treats potting the first-contacted ball on open table, assigned group, and 8-ball as legal without false wrong-ball foul', () => {
+    const engine = new Chinese8BallEngine();
+    const balls = engine.startNewFrame(0);
+
+    // Legal break with 1 ball potted -> open table, P0 continues
+    const b1 = balls.find((b) => b.id === 1)!;
+    b1.pocketed = true;
+    b1.active = false;
+    const brk = engine.evaluateShot(
+      makeEvents({
+        firstContactBallId: 1,
+        pottedBalls: [{ ballId: 1, pocketIndex: 0, time: 0.4 }],
+        allCushionContacts: new Set([1, 2, 3, 4]),
+      }),
+      balls
+    );
+    expect(brk.foul).toBe(false);
+    expect(brk.nextPlayer).toBe(0);
+
+    // Post-break open table: hit & pot solid #2 -> must claim solids with NO foul
+    const b2 = balls.find((b) => b.id === 2)!;
+    b2.pocketed = true;
+    b2.active = false;
+    const claim = engine.evaluateShot(
+      makeEvents({
+        firstContactBallId: 2,
+        pottedBalls: [{ ballId: 2, pocketIndex: 1, time: 0.5 }],
+      }),
+      balls
+    );
+    expect(claim.foul).toBe(false);
+    expect(claim.nextPlayer).toBe(0);
+    expect(engine.getHudState(balls).players[0].group).toBe('solid');
+
+    // Assigned solid: hit & pot remaining solids #3..#7 -> transitions cleanly to 8-ball
+    for (const id of [3, 4, 5, 6, 7]) {
+      const b = balls.find((x) => x.id === id)!;
+      b.pocketed = true;
+      b.active = false;
+      const shot = engine.evaluateShot(
+        makeEvents({
+          firstContactBallId: id,
+          pottedBalls: [{ ballId: id, pocketIndex: 2, time: 0.5 }],
+        }),
+        balls
+      );
+      expect(shot.foul).toBe(false);
+      expect(shot.nextPlayer).toBe(0);
+    }
+    expect(engine.getHudState(balls).players[0].group).toBe('eight');
+
+    // Final 8-ball potted into called pocket #2 -> must WIN frame, not foul!
+    const b8 = balls.find((b) => b.id === 8)!;
+    b8.pocketed = true;
+    b8.active = false;
+    const win = engine.evaluateShot(
+      makeEvents({
+        firstContactBallId: 8,
+        pottedBalls: [{ ballId: 8, pocketIndex: 2, time: 0.6 }],
+      }),
+      balls,
+      2
+    );
+    expect(win.foul).toBe(false);
+    expect(win.frameOver).toBe(true);
+    expect(win.winner).toBe(0);
+  });
 });
 
 describe('American 9-Ball rules', () => {

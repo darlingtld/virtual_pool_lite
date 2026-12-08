@@ -26,10 +26,13 @@ export class LoungeScene {
   private readonly lampFixtureRoot = new THREE.Group();
   private readonly lightingRoot = new THREE.Group();
   private readonly pocketMarkersRoot = new THREE.Group();
+  private readonly targetRingsRoot = new THREE.Group();
   private readonly ballMeshes = new Map<number, THREE.Mesh>();
   private readonly ballShadowMeshes = new Map<number, THREE.Mesh>();
   private readonly ballMaterials = new Map<number, THREE.MeshPhysicalMaterial>();
   private readonly pocketMarkerMeshes: THREE.Mesh[] = [];
+  private readonly targetRingMeshes = new Map<number, THREE.Mesh>();
+  private targetRingSpecRadius = 0;
 
   private readonly walnutTextures: { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture };
   private readonly floorTexture: THREE.CanvasTexture;
@@ -80,6 +83,7 @@ export class LoungeScene {
     this.scene.add(this.tableRoot);
     this.scene.add(this.ballsRoot);
     this.scene.add(this.pocketMarkersRoot);
+    this.scene.add(this.targetRingsRoot);
     this.scene.add(this.cueStick.group);
     // Ball-in-hand placement ring
     const ringGeom = new THREE.RingGeometry(0.036, 0.046, 36);
@@ -990,6 +994,9 @@ export class LoungeScene {
     this.ballMeshes.clear();
     this.ballShadowMeshes.clear();
     this.ballMaterials.clear();
+    this.disposeGroup(this.targetRingsRoot);
+    this.targetRingMeshes.clear();
+    this.targetRingSpecRadius = 0;
   }
 
   public syncBalls(balls: BallState[], spec: TableSpec): void {
@@ -1056,6 +1063,92 @@ export class LoungeScene {
     this.ballInHandRing.position.set(x, 0.0025, z);
     const mat = this.ballInHandRing.material as THREE.MeshBasicMaterial;
     mat.color.setHex(valid ? 0x4de096 : 0xe84848);
+  }
+  public setTargetHighlights(
+    balls: BallState[],
+    legalTargetIds: readonly number[],
+    aimedBallId: number | null,
+    isBreakShot: boolean,
+    visible: boolean,
+    timeSec: number
+  ): void {
+    this.targetRingsRoot.visible = visible;
+    if (!visible || !this.currentSpec) return;
+
+    const R = this.currentSpec.ballRadius;
+    if (Math.abs(this.targetRingSpecRadius - R) > 1e-5) {
+      this.disposeGroup(this.targetRingsRoot);
+      this.targetRingMeshes.clear();
+      this.targetRingSpecRadius = R;
+    }
+
+    const legalSet = new Set<number>(legalTargetIds);
+    // On Chinese 8-Ball full 15-ball break, highlight only the frontmost head ball to avoid 15 overlapping rings
+    let breakHeadBallId: number | null = null;
+    if (isBreakShot && legalSet.size >= 14) {
+      let minX = Infinity;
+      for (const b of balls) {
+        if (b.active && !b.pocketed && b.id !== 0 && legalSet.has(b.id) && b.x < minX) {
+          minX = b.x;
+          breakHeadBallId = b.id;
+        }
+      }
+    }
+
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.2);
+    const activeRingIds = new Set<number>();
+
+    for (const b of balls) {
+      if (!b.active || b.pocketed || b.id === 0) continue;
+      const isLegal = legalSet.has(b.id);
+      const isAimed = aimedBallId === b.id;
+      const showLegalRing = breakHeadBallId !== null ? b.id === breakHeadBallId : isLegal;
+      const showIllegalRing = isAimed && !isLegal;
+
+      if (!showLegalRing && !showIllegalRing) continue;
+      activeRingIds.add(b.id);
+
+      let ring = this.targetRingMeshes.get(b.id);
+      if (!ring) {
+        const geom = new THREE.RingGeometry(R * 1.18, R * 1.48, 32);
+        geom.rotateX(-Math.PI / 2);
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0x4de096,
+          transparent: true,
+          opacity: 0.55,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        ring = new THREE.Mesh(geom, mat);
+        this.targetRingsRoot.add(ring);
+        this.targetRingMeshes.set(b.id, ring);
+      }
+
+      ring.visible = true;
+      ring.position.set(b.x, 0.0022, b.z);
+      const mat = ring.material as THREE.MeshBasicMaterial;
+      if (showIllegalRing) {
+        mat.color.setHex(0xff4d4f);
+        mat.opacity = 0.68 + 0.28 * pulse;
+        ring.scale.setScalar(1.06 + 0.08 * pulse);
+      } else if (isAimed) {
+        mat.color.setHex(0x63f7b0);
+        mat.opacity = 0.85 + 0.14 * pulse;
+        ring.scale.setScalar(1.06 + 0.06 * pulse);
+      } else {
+        // Keep multiple legal rings delicate and unobtrusive; single-target balls slightly brighter
+        const isSingle = legalSet.size === 1 || breakHeadBallId !== null;
+        mat.color.setHex(isSingle ? 0xf5d061 : 0x4de096);
+        mat.opacity = isSingle ? 0.55 + 0.25 * pulse : 0.34 + 0.16 * pulse;
+        ring.scale.setScalar(1.0 + (isSingle ? 0.06 * pulse : 0.03 * pulse));
+      }
+    }
+
+    for (const [id, ring] of this.targetRingMeshes.entries()) {
+      if (!activeRingIds.has(id)) {
+        ring.visible = false;
+      }
+    }
   }
 
   public setPocketCallMarkers(visible: boolean, selectedPocket: number | null): void {

@@ -92,6 +92,7 @@ export interface CueControllerCallbacks {
   onToggleAimAssist: () => void;
   onToggleStrokeMode: () => void;
   onToggleMenu: () => void;
+  onToggleRulesHelp: () => void;
   onNominateSnookerColor: (colorNumber: number) => void;
   onStrike: (speed: number, yaw: number, elevationDeg: number, tipX: number, tipY: number) => void;
   onBallInHandMove: (ndcX: number, ndcY: number) => void;
@@ -653,6 +654,10 @@ export class CueController {
           return;
         } else if (e.code === 'KeyC') {
           this.cb.onCameraShortcut('c');
+          return;
+        } else if (e.code === 'KeyH' || e.code === 'Slash') {
+          e.preventDefault();
+          this.cb.onToggleRulesHelp();
           return;
         }
       }

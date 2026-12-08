@@ -112,6 +112,7 @@ export class GameApp {
 
     this.hud = new HudOverlay(hudRoot, {
       onOpenMenu: () => this.openMenu(),
+      onToggleRulesHelp: () => this.hud.toggleRulesDrawer(),
       onToggleStrokeMode: () => this.toggleStrokeMode(),
       onCycleAimAssist: () => this.cycleAimAssist(),
       onZoomStep: (delta) => this.cameraRig.adjustZoom(delta, this.world.spec),
@@ -161,6 +162,7 @@ export class GameApp {
         if (this.phase === 'MENU') this.resumeFromMenu();
         else this.openMenu();
       },
+      onToggleRulesHelp: () => this.hud.toggleRulesDrawer(),
       onNominateSnookerColor: (num) => this.engine.setNominatedColor(num),
       onStrike: (speed, yaw, elev, tipX, tipY) => {
         this.executeStrike(speed, yaw, elev, tipX, tipY);
@@ -645,7 +647,14 @@ export class GameApp {
   private syncHudNow(): void {
     const hud = this.engine.getHudState(this.world.balls);
     const aiLabel = AI_LABELS[this.settings.aiDifficulty];
-    this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en);
+    this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en, {
+      balls: this.world.balls,
+      phase: this.phase,
+      isBreakShot: this.isBreakShotFlag,
+      aimedBallId: this.phase === 'AIMING' || this.phase === 'STROKE' ? this.predictedFirstBallId : null,
+      predictedPocketIndex: this.phase === 'AIMING' || this.phase === 'STROKE' ? this.predictedPocketCall : null,
+      isAITurn: this.isAITurn(),
+    });
   }
 
   private startLoop(): void {
@@ -786,7 +795,9 @@ export class GameApp {
       });
     }
 
-    // Aim assist overlay
+    // Aim assist overlay & target highlights
+    const hud = this.engine.getHudState(this.world.balls);
+    const legalTargetSet = new Set<number>(hud.legalTargetIds);
     const showAim = this.phase === 'AIMING' || this.phase === 'STROKE';
     if (showAim) {
       const activePower =
@@ -803,13 +814,29 @@ export class GameApp {
           tipY: this.controller.state.tipY,
         },
         this.settings.aimAssist,
-        true
+        true,
+        legalTargetSet
       );
       this.predictedFirstBallId = info.firstContactBallId;
       this.predictedPocketCall = info.predictedPocketIndex;
     } else {
       this.aimAssist.setVisible(false);
     }
+
+    // 3D cloth target halo rings for legal balls (plus warning ring if aiming at illegal ball)
+    const showTargetRings =
+      !this.isAITurn() &&
+      !hud.frameOver &&
+      (this.phase === 'AIMING' || this.phase === 'STROKE' || this.phase === 'BALL_IN_HAND');
+    this.lounge.setTargetHighlights(
+      this.world.balls,
+      hud.legalTargetIds,
+      showAim ? this.predictedFirstBallId : null,
+      this.isBreakShotFlag,
+      showTargetRings,
+      performance.now() * 0.001
+    );
+
     // Ball-in-hand & pocket call markers
     this.lounge.setBallInHandIndicator(
       this.phase === 'BALL_IN_HAND',
@@ -818,7 +845,6 @@ export class GameApp {
       this.cuePlacementValid
     );
 
-    const hud = this.engine.getHudState(this.world.balls);
     this.lounge.setPocketCallMarkers(
       hud.needsPocketCall && showAim,
       this.manualPocketCall ?? this.predictedPocketCall
@@ -829,7 +855,14 @@ export class GameApp {
 
     // Sync lightweight HUD updates
     const aiLabel = AI_LABELS[this.settings.aiDifficulty];
-    this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en);
+    this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en, {
+      balls: this.world.balls,
+      phase: this.phase,
+      isBreakShot: this.isBreakShotFlag,
+      aimedBallId: showAim ? this.predictedFirstBallId : null,
+      predictedPocketIndex: showAim ? this.predictedPocketCall : null,
+      isAITurn: this.isAITurn(),
+    });
   }
 
   public destroy(): void {

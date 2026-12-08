@@ -1,13 +1,26 @@
 import type {
   AimAssistLevel,
+  BallState,
+  GameMode,
+  GamePhase,
   GameSettings,
   HudSnapshot,
   Language,
 } from '../types/game';
 import { powerNormToSpeed, type CueControlState } from '../input/CueController';
 
+export interface HudGuideContext {
+  balls: BallState[];
+  phase: GamePhase;
+  isBreakShot: boolean;
+  aimedBallId: number | null;
+  predictedPocketIndex: number | null;
+  isAITurn: boolean;
+}
+
 export interface HudCallbacks {
   onOpenMenu: () => void;
+  onToggleRulesHelp: () => void;
   onToggleStrokeMode: () => void;
   onCycleAimAssist: () => void;
   onZoomStep: (delta: number) => void;
@@ -36,6 +49,12 @@ export class HudOverlay {
   private bannerEl!: HTMLElement;
   private snookerColorsEl!: HTMLElement;
   private concedeBtn!: HTMLButtonElement;
+  private targetGuideEl!: HTMLElement;
+  private rulesBtn!: HTMLButtonElement;
+  private rulesDrawerEl!: HTMLElement;
+  private rulesDrawerOpen = false;
+  private lastTargetGuideHtml = '';
+  private lastRulesSig = '';
   private spinCanvas!: HTMLCanvasElement;
   private elevValueEl!: HTMLElement;
   private powerTrackEl!: HTMLElement;
@@ -80,6 +99,7 @@ export class HudOverlay {
             <button class="hud-pill zoom-btn" id="hud-zoom-in" aria-label="Zoom In">＋</button>
             <button class="hud-pill zoom-btn" id="hud-zoom-out" aria-label="Zoom Out">－</button>
           </div>
+          <button class="hud-pill" id="hud-rules-btn" title="H / ?">? 规则</button>
           <button class="hud-pill" id="hud-assist-btn" title="T">T 辅助线</button>
           <button class="hud-pill" id="hud-stroke-btn" title="M">VP4 推拉</button>
           <button class="hud-pill hud-pill-gold" id="hud-menu-btn" title="Esc">菜单 (Esc)</button>
@@ -88,9 +108,12 @@ export class HudOverlay {
 
       <div class="hud-banner-wrap">
         <div class="hud-banner" id="hud-banner"></div>
+        <div class="target-guide-strip" id="hud-target-guide"></div>
         <div class="snooker-color-bar hidden" id="hud-snooker-colors"></div>
         <button class="hud-concede-btn hidden" id="hud-concede-btn">超分认输</button>
       </div>
+
+      <div class="rules-drawer hidden" id="hud-rules-drawer"></div>
 
       <div class="hud-bottom-left" id="hud-hints"></div>
 
@@ -125,6 +148,9 @@ export class HudOverlay {
     this.bannerEl = this.root.querySelector('#hud-banner')!;
     this.snookerColorsEl = this.root.querySelector('#hud-snooker-colors')!;
     this.concedeBtn = this.root.querySelector('#hud-concede-btn')!;
+    this.targetGuideEl = this.root.querySelector('#hud-target-guide')!;
+    this.rulesBtn = this.root.querySelector('#hud-rules-btn')!;
+    this.rulesDrawerEl = this.root.querySelector('#hud-rules-drawer')!;
     this.spinCanvas = this.root.querySelector('#hud-spin-canvas')!;
     this.elevValueEl = this.root.querySelector('#hud-elev-val')!;
     this.powerTrackEl = this.root.querySelector('#hud-power-track')!;
@@ -138,6 +164,7 @@ export class HudOverlay {
     this.hintBarEl = this.root.querySelector('#hud-hints')!;
 
     this.root.querySelector('#hud-menu-btn')!.addEventListener('click', () => this.cb.onOpenMenu());
+    this.rulesBtn.addEventListener('click', () => this.cb.onToggleRulesHelp());
     this.root.querySelector('#hud-zoom-in')!.addEventListener('click', () => this.cb.onZoomStep(-1.4));
     this.root.querySelector('#hud-zoom-out')!.addEventListener('click', () => this.cb.onZoomStep(1.4));
     this.strokeModeBtn.addEventListener('click', () => this.cb.onToggleStrokeMode());
@@ -197,12 +224,19 @@ export class HudOverlay {
     this.drawSpinBall(0, 0);
   }
 
+  public toggleRulesDrawer(force?: boolean): void {
+    this.rulesDrawerOpen = force !== undefined ? force : !this.rulesDrawerOpen;
+    this.rulesDrawerEl.classList.toggle('hidden', !this.rulesDrawerOpen);
+    this.rulesBtn.classList.toggle('active', this.rulesDrawerOpen);
+  }
+
   public update(
     hud: HudSnapshot,
     settings: GameSettings,
     cueState: CueControlState,
     aiNameZh: string,
-    aiNameEn: string
+    aiNameEn: string,
+    guide?: HudGuideContext
   ): void {
     const lang = settings.language;
     this.lastLang = lang;
@@ -261,7 +295,7 @@ export class HudOverlay {
 
     const centerMeta =
       hud.mode === 'snooker'
-        ? `<div class="mode-sub">${isZh ? '台面余分' : 'Rem'}: ${hud.snookerRemainingPoints ?? 0}</div>`
+        ? `<div class="mode-sub">${isZh ? hud.targetDescriptionZh : hud.targetDescriptionEn} · ${isZh ? '余分' : 'Rem'} ${hud.snookerRemainingPoints ?? 0}</div>`
         : `<div class="mode-sub">${isZh ? hud.targetDescriptionZh : hud.targetDescriptionEn}</div>`;
 
     const scoreboardHtml = `
@@ -295,6 +329,24 @@ export class HudOverlay {
     if (bannerText !== this.lastBannerText) {
       this.lastBannerText = bannerText;
       this.bannerEl.textContent = bannerText;
+    }
+    // Target ball guidance strip + live aim legality / foul warning
+    if (guide) {
+      const targetHtml = this.buildTargetGuideHtml(hud, guide, isZh);
+      if (targetHtml !== this.lastTargetGuideHtml) {
+        this.lastTargetGuideHtml = targetHtml;
+        this.targetGuideEl.innerHTML = targetHtml;
+      }
+    }
+
+    // Mode rules help button & drawer
+    const rulesSig = `${hud.mode}:${lang}`;
+    if (rulesSig !== this.lastRulesSig) {
+      this.lastRulesSig = rulesSig;
+      this.rulesBtn.textContent = isZh ? '? 规则' : '? Rules';
+      this.rulesDrawerEl.innerHTML = this.buildRulesDrawerHtml(hud.mode, isZh);
+      const closeBtn = this.rulesDrawerEl.querySelector('#hud-rules-close');
+      closeBtn?.addEventListener('click', () => this.toggleRulesDrawer(false));
     }
 
     // Snooker color nomination bar
@@ -398,15 +450,262 @@ export class HudOverlay {
     // Bottom-left compact keybinds
     const hintsText = isZh
       ? settings.strokeMode === 'vp4_stroke'
-        ? '左键/S 推拉击球 · 滚轮/Z·X 缩放 · Q/W 调力度 · Shift 精瞄 · 右键/V 环视 · O 俯视 · C 回位 · E 塞球 · B 扎杆 · T 辅助'
-        : '左键/Space 蓄力击球 · 滚轮/Z·X 缩放 · Q/W 调力度 · Shift 精瞄 · 右键/V 环视 · O 俯视 · C 回位 · E 塞球 · B 扎杆 · T 辅助'
+        ? '左键/S 推拉击球 · 滚轮/Z·X 缩放 · Q/W 调力度 · Shift 精瞄 · 右键/V 环视 · O 俯视 · C 回位 · E 塞球 · B 扎杆 · T 辅助 · H 规则'
+        : '左键/Space 蓄力击球 · 滚轮/Z·X 缩放 · Q/W 调力度 · Shift 精瞄 · 右键/V 环视 · O 俯视 · C 回位 · E 塞球 · B 扎杆 · T 辅助 · H 规则'
       : settings.strokeMode === 'vp4_stroke'
-        ? 'LMB/S Stroke · Wheel/Z·X Zoom · Q/W Power · Shift Micro · RMB/V Walk · O Top · C Aim · E Spin · B Elev · T Track'
-        : 'LMB/Space Charge · Wheel/Z·X Zoom · Q/W Power · Shift Micro · RMB/V Walk · O Top · C Aim · E Spin · B Elev · T Track';
+        ? 'LMB/S Stroke · Wheel/Z·X Zoom · Q/W Power · Shift Micro · RMB/V Walk · O Top · C Aim · E Spin · B Elev · T Track · H Rules'
+        : 'LMB/Space Charge · Wheel/Z·X Zoom · Q/W Power · Shift Micro · RMB/V Walk · O Top · C Aim · E Spin · B Elev · T Track · H Rules';
     if (hintsText !== this.lastHintsText) {
       this.lastHintsText = hintsText;
       this.hintBarEl.textContent = hintsText;
     }
+  }
+
+  private hexStr(hex: number): string {
+    return `#${hex.toString(16).padStart(6, '0')}`;
+  }
+
+  private renderMiniBall(ball: BallState, mode: GameMode, emphasis: boolean = false): string {
+    const color = this.hexStr(ball.colorHex);
+    const cls = `mini-ball${emphasis ? ' emphasis' : ''}`;
+    if (mode === 'snooker') {
+      const pts = ball.kind === 'red' ? '1' : String(ball.number);
+      const darkText = ball.number === 2;
+      return `<span class="${cls} snooker-dot${darkText ? ' dark-txt' : ''}" style="background:${color}" title="${this.formatBallName(ball, mode, this.lastLang === 'zh')}">${pts}</span>`;
+    }
+    const isStripe = ball.number >= 9 && ball.number <= 15;
+    if (isStripe) {
+      return `<span class="${cls} stripe" style="--ball-col:${color}"><i class="num">${ball.number}</i></span>`;
+    }
+    return `<span class="${cls} solid" style="--ball-col:${color}"><i class="num">${ball.number}</i></span>`;
+  }
+
+  private formatBallName(ball: BallState, mode: GameMode, isZh: boolean): string {
+    if (mode === 'snooker') {
+      if (ball.kind === 'red') return isZh ? '红球 (1分)' : 'Red (1pt)';
+      const names: Record<number, [string, string]> = {
+        2: ['黄球 (2分)', 'Yellow (2pt)'],
+        3: ['绿球 (3分)', 'Green (3pt)'],
+        4: ['棕球 (4分)', 'Brown (4pt)'],
+        5: ['蓝球 (5分)', 'Blue (5pt)'],
+        6: ['粉球 (6分)', 'Pink (6pt)'],
+        7: ['黑球 (7分)', 'Black (7pt)'],
+      };
+      const pair = names[ball.number];
+      return pair ? (isZh ? pair[0] : pair[1]) : `#${ball.number}`;
+    }
+    if (ball.number === 8 && mode === 'chinese8') return isZh ? '黑8' : '8-Ball';
+    if (mode === 'chinese8') {
+      if (ball.number <= 7) return isZh ? `${ball.number}号全色球` : `Solid #${ball.number}`;
+      return isZh ? `${ball.number}号花色球` : `Stripe #${ball.number}`;
+    }
+    return isZh ? `${ball.number}号球` : `#${ball.number} Ball`;
+  }
+
+  private buildTargetGuideHtml(hud: HudSnapshot, guide: HudGuideContext, isZh: boolean): string {
+    const activeBalls = guide.balls.filter((b) => b.active && !b.pocketed && b.id !== 0);
+    const legalSet = new Set<number>(hud.legalTargetIds);
+    const legalBalls = activeBalls
+      .filter((b) => legalSet.has(b.id))
+      .sort((a, b) => a.number - b.number);
+
+    let ballsIconsHtml = '';
+    let actionHint = '';
+
+    if (hud.mode === 'chinese8') {
+      const activeGroup = hud.players[hud.activePlayer].group;
+      const isEngineBreak = guide.isBreakShot || hud.targetDescriptionEn.startsWith('Break');
+      if (isEngineBreak) {
+        const head = activeBalls.find((b) => b.number === 1) ?? legalBalls[0];
+        ballsIconsHtml = head ? this.renderMiniBall(head, 'chinese8', true) : '';
+        actionHint = isZh
+          ? '开球：大力击打球堆（需至少4颗球碰库或进球）'
+          : 'Break: Hit rack firmly (4+ rails or pot)';
+      } else if (activeGroup === 'open') {
+        const exSolid = legalBalls.find((b) => b.number <= 7);
+        const exStripe = legalBalls.find((b) => b.number >= 9);
+        ballsIconsHtml =
+          (exSolid ? this.renderMiniBall(exSolid, 'chinese8') : '') +
+          (exStripe ? this.renderMiniBall(exStripe, 'chinese8') : '');
+        actionHint = isZh
+          ? '未分花色：可打任意全色(1-7)或花色(9-15)，先打进哪组即归属己方'
+          : 'Open Table: Pot any Solid (1-7) or Stripe (9-15) to claim your group';
+      } else if (activeGroup === 'solid' || activeGroup === 'stripe') {
+        ballsIconsHtml = legalBalls.map((b) => this.renderMiniBall(b, 'chinese8')).join('');
+        actionHint =
+          activeGroup === 'solid'
+            ? isZh
+              ? `先碰全色球 (剩${legalBalls.length}颗)，清完后打黑8`
+              : `Hit Solids first (${legalBalls.length} left), then 8-Ball`
+            : isZh
+              ? `先碰花色球 (剩${legalBalls.length}颗)，清完后打黑8`
+              : `Hit Stripes first (${legalBalls.length} left), then 8-Ball`;
+      } else {
+        const eight = legalBalls.find((b) => b.number === 8);
+        ballsIconsHtml = eight ? this.renderMiniBall(eight, 'chinese8', true) : '';
+        actionHint = isZh
+          ? '决胜黑8：瞄准目标袋（可点击袋口指袋）打进即获胜'
+          : '8-Ball for win: Aim or click target pocket to call shot';
+      }
+    } else if (hud.mode === 'nineBall') {
+      const lowest = legalBalls[0];
+      if (hud.targetDescriptionEn.includes('Push Out')) {
+        actionHint = isZh
+          ? '推杆 (Push Out)：本杆可打任意球或轻推防守，对手可决定接打或退回'
+          : 'Push Out: Hit any ball or play safe; opponent chooses to play or pass back';
+      } else if (lowest) {
+        const remainingOrder = activeBalls
+          .slice()
+          .sort((a, b) => a.number - b.number);
+        const tail = remainingOrder
+          .filter((b) => b.id !== lowest.id)
+          .slice(0, 4)
+          .map((b) => `<span class="seq-num">${b.number}</span>`)
+          .join('<span class="seq-arr">›</span>');
+        ballsIconsHtml =
+          this.renderMiniBall(lowest, 'nineBall', true) +
+          (tail ? `<span class="seq-arr">→</span>${tail}` : '');
+        actionHint = isZh
+          ? `必须先碰最小号 ${lowest.number}号球（任意合法球借下9号直接胜）`
+          : `Must hit lowest #${lowest.number} first (combo/pot 9-Ball wins)`;
+      }
+    } else {
+      // Snooker 15-Red
+      const reds = legalBalls.filter((b) => b.kind === 'red');
+      const colors = legalBalls.filter((b) => b.kind !== 'red');
+      if (hud.isFreeBall) {
+        ballsIconsHtml = legalBalls.slice(0, 6).map((b) => this.renderMiniBall(b, 'snooker')).join('');
+        actionHint = isZh
+          ? '自由球 (Free Ball)：可指定任意彩球当作红球击打'
+          : 'Free Ball: Hit any color as a Red';
+      } else if (reds.length > 0 && colors.length === 0) {
+        ballsIconsHtml = `${this.renderMiniBall(reds[0], 'snooker', true)}<span class="red-count">×${reds.length}</span>`;
+        actionHint = isZh
+          ? `先打红球 (1分，剩${reds.length}颗)，打进后下一杆打任意彩球`
+          : `Hit Red (1pt, ${reds.length} left), then any Color`;
+      } else if (hud.needsColorNomination) {
+        ballsIconsHtml = colors.map((b) => this.renderMiniBall(b, 'snooker', b.number === hud.nominatedColorNumber)).join('');
+        actionHint = isZh
+          ? '红球已进！任选彩球得分（2-7分），打进后彩球复位再打红球'
+          : 'Color On! Pot any color (2-7 pts); it re-spots while reds remain';
+      } else if (colors.length > 0) {
+        const nextColor = colors[0];
+        ballsIconsHtml = this.renderMiniBall(nextColor, 'snooker', true);
+        actionHint = isZh
+          ? `顺序清彩：必须先碰 ${this.formatBallName(nextColor, 'snooker', true)}（黄→绿→棕→蓝→粉→黑）`
+          : `Clear Colors in order: Hit ${this.formatBallName(nextColor, 'snooker', false)}`;
+      }
+    }
+
+    // Live aim lock / foul warning pill
+    let statusPillHtml = '';
+    if (guide.isAITurn || guide.phase === 'AI_THINKING') {
+      statusPillHtml = `<span class="aim-pill info">${isZh ? '对手击球中…' : 'AI Turn…'}</span>`;
+    } else if (guide.phase === 'BALL_IN_HAND') {
+      const areaZh =
+        hud.ballInHand === 'd_zone'
+          ? 'D区内'
+          : hud.ballInHand === 'behind_head_string'
+            ? '开球线后'
+            : '台面任意绿色区';
+      const areaEn =
+        hud.ballInHand === 'd_zone'
+          ? 'inside D-zone'
+          : hud.ballInHand === 'behind_head_string'
+            ? 'behind head string'
+            : 'anywhere green';
+      statusPillHtml = `<span class="aim-pill info">${
+        isZh ? `自由球：拖动白球至${areaZh}并点击确认` : `Ball in Hand: Place ${areaEn} & click`
+      }</span>`;
+    } else if (guide.aimedBallId !== null) {
+      const aimedBall = guide.balls.find((b) => b.id === guide.aimedBallId);
+      if (aimedBall) {
+        const bName = this.formatBallName(aimedBall, hud.mode, isZh);
+        const isLegal = legalSet.has(aimedBall.id);
+        if (isLegal) {
+          const pocketNote =
+            guide.predictedPocketIndex !== null
+              ? isZh
+                ? ` → 预计进 #${guide.predictedPocketIndex + 1} 袋`
+                : ` → Pocket #${guide.predictedPocketIndex + 1}`
+              : '';
+          statusPillHtml = `<span class="aim-pill legal">✓ ${
+            isZh ? `合法目标：${bName}${pocketNote}` : `Legal: ${bName}${pocketNote}`
+          }</span>`;
+        } else {
+          statusPillHtml = `<span class="aim-pill illegal">⚠ ${
+            isZh ? `犯规预警：先碰 ${bName} 会犯规！` : `Foul Warning: Hitting ${bName} first is a foul!`
+          }</span>`;
+        }
+      }
+    }
+
+    return `
+      <div class="tg-main">
+        <span class="tg-label">${isZh ? '下一步' : 'NEXT'}</span>
+        <div class="tg-balls">${ballsIconsHtml}</div>
+        <span class="tg-text">${actionHint}</span>
+      </div>
+      ${statusPillHtml ? `<div class="tg-status">${statusPillHtml}</div>` : ''}
+    `;
+  }
+
+  private buildRulesDrawerHtml(mode: GameMode, isZh: boolean): string {
+    if (mode === 'chinese8') {
+      return isZh
+        ? `
+          <div class="rules-head"><span>中式八球规则速览</span><button id="hud-rules-close">✕</button></div>
+          <ul>
+            <li><b>台面光环提示</b>：桌面<span class="hl-green">绿色/金色光环</span>标出你本杆合法可击打的目标球；瞄准错球时辅助线和光环会变<span class="hl-red">红色预警</span>。</li>
+            <li><b>开球与分花色</b>：开球需至少4颗球碰库或进球。开球后为开放球局，先合法打进<b>全色(1-7)</b>或<b>花色(9-15)</b>即确定己方目标组。</li>
+            <li><b>获胜方式</b>：清光己方7颗球后，击打<b>黑8</b>并送入指定袋口即可赢下本局（可直接瞄准自动指袋，或点击袋口手动指定）。</li>
+            <li><b>常见犯规</b>：首碰对手球/黑8、未碰任何球、白球落袋均判犯规，对手获<b>全台自由球</b>；提前误进黑8或打黑8时白球落袋直接判负。</li>
+          </ul>`
+        : `
+          <div class="rules-head"><span>Chinese 8-Ball Quick Rules</span><button id="hud-rules-close">✕</button></div>
+          <ul>
+            <li><b>Table Halos</b>: <span class="hl-green">Green/gold rings</span> mark your legal target balls; aiming at an illegal ball turns the guide <span class="hl-red">red</span>.</li>
+            <li><b>Break & Groups</b>: Legal break needs 4+ rails or a pot. First post-break legal pot claims <b>Solids (1-7)</b> or <b>Stripes (9-15)</b>.</li>
+            <li><b>Winning</b>: Clear your 7 balls, then pocket the <b>8-Ball</b> into your called pocket (auto-called by aim or click a pocket).</li>
+            <li><b>Fouls</b>: Wrong first contact, no contact, or scratch grants opponent <b>Ball-in-Hand</b>; early 8-Ball or scratch on 8 loses frame.</li>
+          </ul>`;
+    }
+    if (mode === 'nineBall') {
+      return isZh
+        ? `
+          <div class="rules-head"><span>美式 9 球规则速览</span><button id="hud-rules-close">✕</button></div>
+          <ul>
+            <li><b>唯一目标</b>：每杆都<b>必须首先碰触台面上号码最小的球</b>（桌面金色光环已为你标出当前最小号球）。</li>
+            <li><b>获胜方式</b>：合法击球后将<b>9号球</b>送入袋口即直接获胜——既可以按 1→9 依次清台，也可以先碰最小号球后<b>借力传进9号球</b>提前赢局！</li>
+            <li><b>Push Out 推杆</b>：合法开球未进球后，接球方可选择推杆（可打任意球做安全球，对手决定接打或退回）。</li>
+            <li><b>犯规处罚</b>：未先碰最小号球、白球落袋均送对手<b>全台自由球</b>；单人<b>连续犯规 3 次</b>直接判负。</li>
+          </ul>`
+        : `
+          <div class="rules-head"><span>American 9-Ball Quick Rules</span><button id="hud-rules-close">✕</button></div>
+          <ul>
+            <li><b>Target Ball</b>: You must always hit the <b>lowest-numbered ball</b> on the table first (highlighted with a gold halo).</li>
+            <li><b>Winning</b>: Legally pocketing the <b>9-Ball</b> wins immediately — either after clearing 1→8 or via a legal combo/carom off the lowest ball!</li>
+            <li><b>Push Out</b>: After a legal dry break, the incoming player may Push Out (hit anywhere; opponent plays or passes back).</li>
+            <li><b>Fouls</b>: Wrong first contact or scratch grants <b>Ball-in-Hand</b>; <b>3 consecutive fouls</b> immediately lose the rack.</li>
+          </ul>`;
+    }
+    return isZh
+      ? `
+        <div class="rules-head"><span>斯诺克 15 红规则速览</span><button id="hud-rules-close">✕</button></div>
+        <ul>
+          <li><b>红彩交替</b>：先击打<b>红球 (1分)</b>；打进红球后，下一杆任选一颗<b>彩球 (黄2 绿3 棕4 蓝5 粉6 黑7)</b>击打得分（按 1-6 或点顶部彩球条指定）。</li>
+          <li><b>彩球复位</b>：台面还有红球时，打进的彩球会自动<b>放回原置球点</b>，然后继续打红球。</li>
+          <li><b>顺序清彩</b>：15颗红球全部清完后，必须按<b>黄(2)→绿(3)→棕(4)→蓝(5)→粉(6)→黑(7)</b>顺序打进，不再复位；分数高者胜（平分则争黑加赛）。</li>
+          <li><b>犯规与自由球</b>：误碰错球、漏球或白球落袋将给对手罚 <b>4~7 分</b>；若被做斯诺克无法直打目标球，对手可选择让你重打或激活<b>自由球</b>。</li>
+        </ul>`
+      : `
+        <div class="rules-head"><span>Snooker 15-Red Quick Rules</span><button id="hud-rules-close">✕</button></div>
+        <ul>
+          <li><b>Red → Color</b>: Pot a <b>Red (1pt)</b> first, then nominate & pot any <b>Color (Y2 G3 Br4 Bl5 P6 Bk7)</b> using keys 1-6 or the top bar.</li>
+          <li><b>Re-Spotting</b>: While reds remain, potted colors return to their spots and you switch back to Reds.</li>
+          <li><b>Clearing Colors</b>: Once all 15 reds are gone, pot colors in strict order <b>Yellow → Green → Brown → Blue → Pink → Black</b>; highest score wins.</li>
+          <li><b>Fouls & Snookers</b>: Wrong contact or scratch awards opponent <b>4–7 pts</b>; if snookered after a foul, opponent may force replay or play a <b>Free Ball</b>.</li>
+        </ul>`;
   }
 
   private formatAssist(level: AimAssistLevel, isZh: boolean): string {

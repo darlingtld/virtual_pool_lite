@@ -80,7 +80,8 @@ export class AimAssistOverlay {
     world: PhysicsWorld,
     strike: CueStrike,
     level: AimAssistLevel,
-    visible: boolean
+    visible: boolean,
+    legalTargetIds?: ReadonlySet<number>
   ): AimPreviewInfo {
     if (!visible || level === 'off') {
       this.group.visible = false;
@@ -98,6 +99,7 @@ export class AimAssistOverlay {
     // Cache check to avoid re-running rollout when camera/aim is stationary
     const sig = `${level}:${cue.x.toFixed(5)},${cue.z.toFixed(5)}:${strike.yaw.toFixed(6)}:${strike.elevationDeg.toFixed(2)}:${strike.speed.toFixed(2)}:${strike.tipX.toFixed(3)}:${strike.tipY.toFixed(3)}`;
     if (sig === this.lastSignature) {
+      this.applyLegalityColors(this.lastInfo.firstContactBallId, legalTargetIds);
       return this.lastInfo;
     }
     this.lastSignature = sig;
@@ -212,7 +214,34 @@ export class AimAssistOverlay {
       firstContactBallId: firstBallId,
       predictedPocketIndex: predictedPocket,
     };
+    this.applyLegalityColors(firstBallId, legalTargetIds);
     return this.lastInfo;
+  }
+  private applyLegalityColors(
+    firstBallId: number | null,
+    legalTargetIds?: ReadonlySet<number>
+  ): void {
+    const targetMat = this.targetLine.material as THREE.LineBasicMaterial;
+    const ringMat = this.ghostRing.material as THREE.MeshBasicMaterial;
+    const sphereMat = this.ghostSphere.material as THREE.MeshBasicMaterial;
+    if (firstBallId === null || !legalTargetIds || legalTargetIds.size === 0) {
+      targetMat.color.setHex(0xf5cf56);
+      ringMat.color.setHex(0xffffff);
+      sphereMat.color.setHex(0xffffff);
+      sphereMat.opacity = 0.16;
+      return;
+    }
+    if (legalTargetIds.has(firstBallId)) {
+      targetMat.color.setHex(0xf5cf56);
+      ringMat.color.setHex(0x5ef0a5);
+      sphereMat.color.setHex(0x5ef0a5);
+      sphereMat.opacity = 0.18;
+    } else {
+      targetMat.color.setHex(0xff5252);
+      ringMat.color.setHex(0xff4d4f);
+      sphereMat.color.setHex(0xff4d4f);
+      sphereMat.opacity = 0.26;
+    }
   }
 
   private updateLineGeometry(line: THREE.Line, pts: THREE.Vector3[]): void {

@@ -270,9 +270,17 @@ export class Chinese8BallEngine implements RuleEngine {
     // 2. Post-break normal play
     this.ballInHand = 'none';
     const shooterGroupBefore = this.playerGroup[shooter];
-    const legalTargets = this.getLegalTargetIds(balls);
     const hitFirst = events.firstContactBallId;
-    const hitLegalFirst = hitFirst !== null && legalTargets.includes(hitFirst);
+    // Check legality against pre-shot ball kind (cannot use getLegalTargetIds(balls) because a ball potted on this shot is already marked pocketed!)
+    const firstBall = hitFirst !== null ? balls.find((b) => b.id === hitFirst) : undefined;
+    const hitLegalFirst =
+      firstBall !== undefined &&
+      firstBall.id !== 0 &&
+      (shooterGroupBefore === 'open'
+        ? firstBall.kind === 'solid' || firstBall.kind === 'stripe'
+        : shooterGroupBefore === 'eight'
+          ? firstBall.kind === 'eight'
+          : firstBall.kind === shooterGroupBefore);
     const hasRailAfterContact = events.cushionContactsAfterContact.size > 0;
     const noRailFoul = pottedNonCue.length === 0 && !hasRailAfterContact;
 
