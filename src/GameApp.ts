@@ -386,6 +386,12 @@ export class GameApp {
       onChalkCue: () => this.chalkCue(),
       onToggleAimAssist: () => this.cycleAimAssist(),
       onToggleStrokeMode: () => this.toggleStrokeMode(),
+      onUseShotClockExtension: () => {
+        if (this.shotClock.useExtension()) {
+          this.sound.playClockTick(false);
+          this.syncHudNow();
+        }
+      },
       onToggleMenu: () => {
         if (this.cueRackOrigin !== null) {
           this.closeCueRack(this.cueRackOrigin);

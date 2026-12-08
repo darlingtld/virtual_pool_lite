@@ -723,7 +723,7 @@ export class HudOverlay {
             <span class="clock-pill ${isUrgent ? 'urgent' : ''}">⏱ ${secWhole}s</span>
             ${
               mc?.extensionAvailable
-                ? `<button class="clock-ext-btn" id="hud-clock-ext">+30s ${isZh ? '延时' : 'Ext'}</button>`
+                ? `<button class="clock-ext-btn" id="hud-clock-ext">+30s ${isZh ? '延时 (Y)' : 'Ext (Y)'}</button>`
                 : ''
             }
           `;
@@ -771,10 +771,10 @@ export class HudOverlay {
             : isZh
               ? settings.strokeMode === 'vp4_stroke'
                 ? '左键/S 推拉 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
-                : '左键/Space 蓄力 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
+                : '左键/S/Space 蓄力 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
               : settings.strokeMode === 'vp4_stroke'
                 ? 'LMB/S Stroke · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules'
-                : 'LMB/Space Charge · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules';
+                : 'LMB/S/Space Charge · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules';
     if (hintsText !== this.lastHintsText) {
       this.lastHintsText = hintsText;
       this.hintBarEl.textContent = hintsText;

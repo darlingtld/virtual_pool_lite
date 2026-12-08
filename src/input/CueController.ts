@@ -105,6 +105,7 @@ export interface CueControllerCallbacks {
   onChalkCue: () => void;
   onToggleAimAssist: () => void;
   onToggleStrokeMode: () => void;
+  onUseShotClockExtension: () => void;
   onToggleMenu: () => void;
   onToggleRulesHelp: () => void;
   onNominateSnookerColor: (colorNumber: number) => void;
@@ -149,7 +150,7 @@ export class CueController {
   private leftMouseDown = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
-
+  private hasPointerPos = false;
   // VP4 push-pull stroke tracking (1:1 physical cue displacement + 65ms sliding velocity window)
   private strokePosMeters = 0;
   private swingPeakBackMeters = 0;
@@ -267,8 +268,7 @@ export class CueController {
   }
 
   public update(dt: number): void {
-    if (!this.cb.canInteract()) return;
-
+    if (!this.cb.canInteract() || this.cb.isLayoutEditing()) return;
     // Keyboard fine aiming & camera pitch fallback (ultra-smooth normal + microscopic Shift micro-aim)
     const sens = this.cb.getSensitivity();
     const isFine = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
@@ -457,7 +457,7 @@ export class CueController {
   }
 
   private beginStrokeOrCharge(): void {
-    if (!this.cb.canInteract() || this.cb.isBallInHand()) return;
+    if (!this.cb.canInteract() || this.cb.isBallInHand() || this.cb.isLayoutEditing()) return;
     const mode = this.cb.getStrokeMode();
     if (mode === 'vp4_stroke') {
       this.state.isStroking = true;
@@ -514,13 +514,14 @@ export class CueController {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.canvas.addEventListener('mousedown', (e) => {
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      this.hasPointerPos = true;
       this.cb.onUnlockAudio();
 
       if (!this.cb.canInteract()) {
         // Allow clicking/dragging to look around freely after strike or during AI turn
         if (!this.cb.canLookAround()) return;
-        this.lastPointerX = e.clientX;
-        this.lastPointerY = e.clientY;
         if (e.button === 2) {
           this.rightMouseDown = true;
           this.cb.onCameraShortcut('v');
@@ -544,9 +545,6 @@ export class CueController {
         }
         return;
       }
-      this.lastPointerX = e.clientX;
-      this.lastPointerY = e.clientY;
-
       if (e.button === 2) {
         this.rightMouseDown = true;
         this.cb.onCameraShortcut('v');
@@ -585,6 +583,14 @@ export class CueController {
       }
     });
     window.addEventListener('mousemove', (e) => {
+      // Always track true pointer coordinates (even during LOBBY/MENU) so holding S/E/B after closing a modal never produces a stale-origin jump
+      const hadPointer = this.hasPointerPos;
+      const dx = hadPointer ? e.clientX - this.lastPointerX : 0;
+      const dy = hadPointer ? e.clientY - this.lastPointerY : 0;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      this.hasPointerPos = true;
+
       if (this.cb.isLayoutEditing()) {
         const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
         this.cb.onLayoutMouseMove(ndcX, ndcY);
@@ -604,15 +610,11 @@ export class CueController {
 
       if (this.state.pointerLocked) {
         this.handleRawDelta(e.movementX, e.movementY);
-      } else if (this.leftMouseDown || this.rightMouseDown || this.keys.has('KeyS') || this.keys.has('KeyE') || this.keys.has('KeyB')) {
-        const dx = e.clientX - this.lastPointerX;
-        const dy = e.clientY - this.lastPointerY;
-        this.lastPointerX = e.clientX;
-        this.lastPointerY = e.clientY;
+      } else if (
+        hadPointer &&
+        (this.leftMouseDown || this.rightMouseDown || this.keys.has('KeyS') || this.keys.has('KeyE') || this.keys.has('KeyB'))
+      ) {
         this.handleRawDelta(dx, dy);
-      } else {
-        this.lastPointerX = e.clientX;
-        this.lastPointerY = e.clientY;
       }
     });
 
@@ -674,12 +676,15 @@ export class CueController {
       Digit5: true,
       Digit6: true,
       KeyG: true,
+      KeyH: true,
+      Slash: true,
       KeyP: true,
       KeyF: true,
       KeyK: true,
       KeyU: true,
       KeyL: true,
       KeyN: true,
+      KeyY: true,
       Tab: true,
     };
     window.addEventListener('keydown', (e) => {
@@ -691,8 +696,10 @@ export class CueController {
         return;
       }
       this.cb.onUnlockAudio();
-      // Prevent browser/WKWebView default handling on all game keys (eliminates macOS NSBeep on hold/repeat!)
-      if (!e.metaKey && !e.ctrlKey && GAME_KEYS[e.code]) {
+      const inGameplay =
+        this.cb.canInteract() || this.cb.canLookAround() || this.cb.canZoom() || this.cb.isReplaying();
+      // Prevent browser/WKWebView default handling on active game keys (eliminates macOS NSBeep without blocking modal Tab/Space)
+      if (inGameplay && !e.metaKey && !e.ctrlKey && GAME_KEYS[e.code]) {
         e.preventDefault();
       }
       if (
@@ -743,7 +750,14 @@ export class CueController {
         return;
       }
 
-      // Camera view & rules shortcuts work even while watching balls roll or AI shooting
+      // Rules drawer shortcut works in all non-modal gameplay states (including BALL_IN_HAND & LAYOUT_EDIT)
+      if (this.cb.canZoom() && (e.code === 'KeyH' || e.code === 'Slash')) {
+        e.preventDefault();
+        this.cb.onToggleRulesHelp();
+        return;
+      }
+
+      // Camera view & replay shortcuts work even while watching balls roll or AI shooting
       if (this.cb.canLookAround()) {
         if (e.code === 'KeyV') {
           this.cb.onCameraShortcut('v');
@@ -753,10 +767,6 @@ export class CueController {
           return;
         } else if (e.code === 'KeyC') {
           this.cb.onCameraShortcut('c');
-          return;
-        } else if (e.code === 'KeyH' || e.code === 'Slash') {
-          e.preventDefault();
-          this.cb.onToggleRulesHelp();
           return;
         } else if (e.code === 'KeyP') {
           if (!this.state.isStroking && !this.state.isCharging) {
@@ -769,7 +779,16 @@ export class CueController {
 
       if (!this.cb.canInteract()) return;
 
-      // Target-Ball Sighting (G dual-mode: tap toggle / hold peek) — strictly blocked mid-stroke!
+      // Allow exiting Layout Editor (L) or undoing (U) while blocking stroke/aim/sighting keys during LAYOUT_EDIT
+      if (this.cb.isLayoutEditing()) {
+        if (e.code === 'KeyL') {
+          this.releaseLock();
+          this.cb.onToggleLayoutEdit();
+        } else if (e.code === 'KeyU') {
+          this.cb.onUndoShot();
+        }
+        return;
+      }
       if (e.code === 'KeyG') {
         if (!this.state.isStroking && !this.state.isCharging && !this.cb.isBallInHand()) {
           e.preventDefault();
@@ -829,9 +848,9 @@ export class CueController {
       } else if (e.code === 'BracketRight' || e.code === 'Equal' || e.code === 'KeyW') {
         this.adjustPowerLimit(0.05);
       } else if (e.code === 'KeyS') {
-        if (this.cb.getStrokeMode() === 'vp4_stroke') {
-          this.beginStrokeOrCharge();
-        }
+        this.beginStrokeOrCharge();
+      } else if (e.code === 'KeyY') {
+        this.cb.onUseShotClockExtension();
       } else if (e.code === 'Space') {
         e.preventDefault();
         if (this.cb.isBallInHand()) {
@@ -853,7 +872,9 @@ export class CueController {
         this.cb.onSightingUp(heldMs >= 220);
       } else if (e.code === 'KeyS') {
         this.strokeFollowThroughHeld = false;
-        if (this.state.isStroking) {
+        if (this.state.isCharging) {
+          this.endStrokeOrCharge();
+        } else if (this.state.isStroking) {
           this.cancelStroke();
         }
       } else if (e.code === 'Space' && this.state.isCharging) {
