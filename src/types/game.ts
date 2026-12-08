@@ -274,9 +274,12 @@ export interface HudSnapshot {
   winReasonEn?: string;
 }
 
+export type SessionKind = 'match' | 'practice' | 'drill';
+
 export type GamePhase =
   | 'MENU'
   | 'BALL_IN_HAND'
+  | 'LAYOUT_EDIT'
   | 'AIMING'
   | 'STROKE'
   | 'SIMULATING'
@@ -284,7 +287,6 @@ export type GamePhase =
   | 'DECISION'
   | 'AI_THINKING'
   | 'FRAME_OVER';
-
 export interface GameSettings {
   mode: GameMode;
   opponentType: OpponentType;

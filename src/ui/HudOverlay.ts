@@ -9,6 +9,7 @@ import type {
   HudSnapshot,
   Language,
   ReplayCameraMode,
+  SessionKind,
 } from '../types/game';
 import { powerNormToSpeed, type CueControlState } from '../input/CueController';
 import { CUE_PROFILES } from '../physics/cueKit';
@@ -35,10 +36,23 @@ export interface HudGuideContext {
     rate: number;
     camMode: ReplayCameraMode;
   };
+  practice?: {
+    sessionKind: SessionKind;
+    undoCount: number;
+    layoutEditing: boolean;
+    drillTitleZh?: string;
+    drillTitleEn?: string;
+    drillProgressZh?: string;
+    drillProgressEn?: string;
+    drillFeedbackZh?: string;
+    drillFeedbackEn?: string;
+  };
 }
 
 export interface HudCallbacks {
   onOpenMenu: () => void;
+  onOpenSetupsModal: () => void;
+  onOpenDrillsModal: () => void;
   onToggleRulesHelp: () => void;
   onToggleStrokeMode: () => void;
   onCycleAimAssist: () => void;
@@ -48,6 +62,9 @@ export interface HudCallbacks {
   onReplayPauseToggle: () => void;
   onReplayRateStep: (delta: -1 | 1) => void;
   onReplayCameraSelect: (cam: ReplayCameraMode) => void;
+  onUndoShot: () => void;
+  onToggleLayoutEdit: () => void;
+  onResetPracticeOrDrill: () => void;
   onZoomStep: (delta: number) => void;
   onSpinChange: (tipX: number, tipY: number) => void;
   onSpinReset: () => void;
@@ -76,6 +93,7 @@ export class HudOverlay {
   private concedeBtn!: HTMLButtonElement;
   private targetGuideEl!: HTMLElement;
   private replayBarEl!: HTMLElement;
+  private practiceBarEl!: HTMLElement;
   private replayPillBtn!: HTMLButtonElement;
   private jumpPromptBtn!: HTMLButtonElement;
   private cueKitBtn!: HTMLButtonElement;
@@ -88,6 +106,7 @@ export class HudOverlay {
   private lastRulesSig = '';
   private lastEquipSig = '';
   private lastReplayBarSig = '';
+  private lastPracticeBarSig = '';
   private lastSafeTipR = 0.78;
   private spinCanvas!: HTMLCanvasElement;
   private elevValueEl!: HTMLElement;
@@ -147,6 +166,7 @@ export class HudOverlay {
           <button class="ctx-action-pill gold hidden" id="hud-jump-prompt" title="F">按 F 切换跳球杆</button>
         </div>
         <div class="replay-bar hidden" id="hud-replay-bar"></div>
+        <div class="practice-bar hidden" id="hud-practice-bar"></div>
         <div class="target-guide-strip" id="hud-target-guide"></div>
         <div class="snooker-color-bar hidden" id="hud-snooker-colors"></div>
         <button class="hud-concede-btn hidden" id="hud-concede-btn">超分认输</button>
@@ -196,6 +216,7 @@ export class HudOverlay {
     this.concedeBtn = this.root.querySelector('#hud-concede-btn')!;
     this.targetGuideEl = this.root.querySelector('#hud-target-guide')!;
     this.replayBarEl = this.root.querySelector('#hud-replay-bar')!;
+    this.practiceBarEl = this.root.querySelector('#hud-practice-bar')!;
     this.replayPillBtn = this.root.querySelector('#hud-replay-pill')!;
     this.jumpPromptBtn = this.root.querySelector('#hud-jump-prompt')!;
     this.cueKitBtn = this.root.querySelector('#hud-cue-btn')!;
@@ -387,7 +408,11 @@ export class HudOverlay {
     }
     // Target ball guidance strip + live aim legality / foul warning
     if (guide) {
-      const targetHtml = this.buildTargetGuideHtml(hud, guide, isZh);
+      const hideTargetStrip =
+        guide.phase === 'LAYOUT_EDIT' ||
+        guide.phase === 'REPLAYING' ||
+        guide.practice?.sessionKind === 'practice';
+      const targetHtml = hideTargetStrip ? '' : this.buildTargetGuideHtml(hud, guide, isZh);
       if (targetHtml !== this.lastTargetGuideHtml) {
         this.lastTargetGuideHtml = targetHtml;
         this.targetGuideEl.innerHTML = targetHtml;
@@ -581,26 +606,75 @@ export class HudOverlay {
           });
         }
       }
+
+      // Practice Sandbox / Drill Bar
+      const prac = guide.practice;
+      const pracSig =
+        prac && prac.sessionKind !== 'match' && guide.phase !== 'REPLAYING'
+          ? `${prac.sessionKind}|${prac.undoCount}|${prac.layoutEditing}|${prac.drillProgressZh ?? ''}|${lang}`
+          : 'off';
+      if (pracSig !== this.lastPracticeBarSig) {
+        this.lastPracticeBarSig = pracSig;
+        if (!prac || prac.sessionKind === 'match' || guide.phase === 'REPLAYING') {
+          this.practiceBarEl.classList.add('hidden');
+        } else if (prac.sessionKind === 'practice') {
+          this.practiceBarEl.classList.remove('hidden');
+          this.practiceBarEl.innerHTML = `
+            <span class="practice-badge">● ${isZh ? '自由练习沙盒' : 'PRACTICE SANDBOX'}</span>
+            <button class="practice-btn ${prac.layoutEditing ? 'active' : ''}" id="p-layout">${prac.layoutEditing ? (isZh ? '✓ 完成摆球 (L)' : '✓ Done Layout (L)') : isZh ? 'L 拖拽摆球' : 'L Layout Editor'}</button>
+            <button class="practice-btn" id="p-undo" ${prac.undoCount === 0 ? 'disabled' : ''}>${isZh ? `U 撤回重打 (${prac.undoCount})` : `U Undo (${prac.undoCount})`}</button>
+            <button class="practice-btn" id="p-setups">${isZh ? '保存/载入球型' : 'Setups & JSON'}</button>
+            <button class="practice-btn" id="p-reset">${isZh ? '重新开局摆球' : 'Re-Rack'}</button>
+          `;
+          this.practiceBarEl.querySelector('#p-layout')?.addEventListener('click', () => this.cb.onToggleLayoutEdit());
+          this.practiceBarEl.querySelector('#p-undo')?.addEventListener('click', () => this.cb.onUndoShot());
+          this.practiceBarEl.querySelector('#p-setups')?.addEventListener('click', () => this.cb.onOpenSetupsModal());
+          this.practiceBarEl.querySelector('#p-reset')?.addEventListener('click', () => this.cb.onResetPracticeOrDrill());
+        } else {
+          this.practiceBarEl.classList.remove('hidden');
+          const title = isZh ? prac.drillTitleZh ?? '' : prac.drillTitleEn ?? '';
+          const prog = isZh ? prac.drillProgressZh ?? '' : prac.drillProgressEn ?? '';
+          this.practiceBarEl.innerHTML = `
+            <span class="practice-badge">★ ${title} · ${prog}</span>
+            <button class="practice-btn" id="p-undo" ${prac.undoCount === 0 ? 'disabled' : ''}>${isZh ? `U 重打此杆 (${prac.undoCount})` : `U Retry (${prac.undoCount})`}</button>
+            <button class="practice-btn" id="p-reset">${isZh ? '重开本关' : 'Restart Drill'}</button>
+            <button class="practice-btn" id="p-drills">${isZh ? '全部 9 关' : 'All 9 Drills'}</button>
+          `;
+          this.practiceBarEl.querySelector('#p-undo')?.addEventListener('click', () => this.cb.onUndoShot());
+          this.practiceBarEl.querySelector('#p-reset')?.addEventListener('click', () => this.cb.onResetPracticeOrDrill());
+          this.practiceBarEl.querySelector('#p-drills')?.addEventListener('click', () => this.cb.onOpenDrillsModal());
+        }
+      }
     }
 
     // Contextual bottom-left compact keybinds (only shows the 6–7 keys relevant right now!)
     const isReplay = guide?.phase === 'REPLAYING';
+    const isLayout = guide?.phase === 'LAYOUT_EDIT';
     const isSighting = guide?.cameraMode === 'target_sight';
-    const hintsText = isReplay
+    const isPractice = guide?.practice && guide.practice.sessionKind !== 'match';
+    const hintsText = isLayout
       ? isZh
-        ? '回放模式：Space 暂停 · [/] 调速 · 1 击球 / 2 袋口 / 3 俯视 · 右键环绕 · P/Esc 退出'
-        : 'Replay: Space Pause · [/] Speed · 1 Stance / 2 Pocket / 3 Top · RMB Orbit · P/Esc Exit'
-      : isSighting
+        ? '摆球编辑模式：左键拖曳任意球 · 右键隐藏/恢复目标球 · L 键完成回到瞄准'
+        : 'Layout Editor: LMB Drag Any Ball · RMB Remove/Restore Object Ball · L Done'
+      : isReplay
         ? isZh
-          ? '目标球看线（瞄准已锁定）：Tab 切袋口 · N 切目标球 · 鼠标环绕 · C/G 回趴低姿态'
-          : 'Target Sight (Aim Locked): Tab Pocket · N Ball · Mouse Orbit · C/G Return to Stance'
-        : isZh
-          ? settings.strokeMode === 'vp4_stroke'
-            ? '左键/S 推拉 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
-            : '左键/Space 蓄力 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
-          : settings.strokeMode === 'vp4_stroke'
-            ? 'LMB/S Stroke · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules'
-            : 'LMB/Space Charge · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules';
+          ? '回放模式：Space 暂停 · [/] 调速 · 1 击球 / 2 袋口 / 3 俯视 · 右键环绕 · P/Esc 退出'
+          : 'Replay: Space Pause · [/] Speed · 1 Stance / 2 Pocket / 3 Top · RMB Orbit · P/Esc Exit'
+        : isSighting
+          ? isZh
+            ? '目标球看线（瞄准已锁定）：Tab 切袋口 · N 切目标球 · 鼠标环绕 · C/G 回趴低姿态'
+            : 'Target Sight (Aim Locked): Tab Pocket · N Ball · Mouse Orbit · C/G Return to Stance'
+          : isPractice
+            ? isZh
+              ? '左键/S 出杆 · U 撤回重打 · L 摆球编辑 · G 看目标球 · P 回放 · F 切杆 · K 擦粉 · E 塞球'
+              : 'LMB/S Stroke · U Undo · L Layout · G Sight · P Replay · F Cue · K Chalk · E Spin'
+            : isZh
+              ? settings.strokeMode === 'vp4_stroke'
+                ? '左键/S 推拉 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
+                : '左键/Space 蓄力 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
+              : settings.strokeMode === 'vp4_stroke'
+                ? 'LMB/S Stroke · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules'
+                : 'LMB/Space Charge · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules';
     if (hintsText !== this.lastHintsText) {
       this.lastHintsText = hintsText;
       this.hintBarEl.textContent = hintsText;

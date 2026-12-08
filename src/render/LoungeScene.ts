@@ -41,6 +41,9 @@ export class LoungeScene {
   private envTexture: THREE.Texture;
 
   private ballInHandRing: THREE.Mesh;
+  private practiceZoneGroup = new THREE.Group();
+  private practiceZoneDisc: THREE.Mesh;
+  private practiceZoneRing: THREE.Mesh;
   private currentSpec: TableSpec | null = null;
   private currentFeltTheme: FeltTheme = 'tournament_green';
   private raycaster = new THREE.Raycaster();
@@ -98,6 +101,34 @@ export class LoungeScene {
     this.ballInHandRing.position.y = 0.002;
     this.ballInHandRing.visible = false;
     this.scene.add(this.ballInHandRing);
+
+    // 3D Practice / Drill Position Target Zone (translucent emerald landing pad + pulsing border ring)
+    const zoneDiscGeom = new THREE.CircleGeometry(1, 48);
+    zoneDiscGeom.rotateX(-Math.PI / 2);
+    const zoneDiscMat = new THREE.MeshBasicMaterial({
+      color: 0x39d98a,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.practiceZoneDisc = new THREE.Mesh(zoneDiscGeom, zoneDiscMat);
+    this.practiceZoneGroup.add(this.practiceZoneDisc);
+
+    const zoneRingGeom = new THREE.RingGeometry(0.92, 1.0, 48);
+    zoneRingGeom.rotateX(-Math.PI / 2);
+    const zoneRingMat = new THREE.MeshBasicMaterial({
+      color: 0x6bffb8,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.practiceZoneRing = new THREE.Mesh(zoneRingGeom, zoneRingMat);
+    this.practiceZoneRing.position.y = 0.0005;
+    this.practiceZoneGroup.add(this.practiceZoneRing);
+    this.practiceZoneGroup.visible = false;
+    this.scene.add(this.practiceZoneGroup);
 
     this.buildLoungeRoom();
   }
@@ -1063,6 +1094,39 @@ export class LoungeScene {
     this.ballInHandRing.position.set(x, 0.0025, z);
     const mat = this.ballInHandRing.material as THREE.MeshBasicMaterial;
     mat.color.setHex(valid ? 0x4de096 : 0xe84848);
+  }
+  public setPracticeTargetZone(
+    visible: boolean,
+    x: number,
+    z: number,
+    radius: number,
+    timeSec: number
+  ): void {
+    this.practiceZoneGroup.visible = visible;
+    if (!visible) return;
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.8);
+    this.practiceZoneGroup.position.set(x, 0.0028, z);
+    this.practiceZoneGroup.scale.set(radius, 1, radius);
+    (this.practiceZoneDisc.material as THREE.MeshBasicMaterial).opacity = 0.16 + 0.1 * pulse;
+    (this.practiceZoneRing.material as THREE.MeshBasicMaterial).opacity = 0.68 + 0.28 * pulse;
+  }
+
+  public pickBallAtScreen(ndcX: number, ndcY: number, balls: readonly BallState[]): number | null {
+    if (!this.currentSpec) return null;
+    const pt = this.screenToTablePoint(ndcX, ndcY);
+    if (!pt) return null;
+    const pickR = this.currentSpec.ballRadius * 2.2;
+    let bestId: number | null = null;
+    let bestDist = pickR;
+    for (const b of balls) {
+      if (!b.active || b.pocketed) continue;
+      const d = Math.hypot(pt.x - b.x, pt.z - b.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = b.id;
+      }
+    }
+    return bestId;
   }
   public setTargetHighlights(
     balls: BallState[],

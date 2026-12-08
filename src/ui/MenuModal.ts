@@ -17,14 +17,25 @@ import type {
   TableConditionPreset,
 } from '../types/game';
 import { clampAimAssistForPreset, REALISM_PRESETS } from '../physics/cueKit';
+import { CORE_DRILLS, type DrillDefinition } from '../practice/drills';
+import type { SavedTableSetup } from '../practice/PracticeManager';
+
+export type MenuTab = 'match' | 'practice' | 'drills';
 
 export interface MenuCallbacks {
   onApplySettings: (next: GameSettings, restartFrame: boolean) => void;
+  onStartPractice: (next: GameSettings) => void;
+  onStartDrill: (drillId: string, next: GameSettings) => void;
+  onSaveSetup: (name: string) => void;
+  onLoadSetup: (setupId: string) => void;
+  onDeleteSetup: (setupId: string) => void;
+  onImportSetupJson: (json: string) => boolean;
+  onExportSetupJson: (setupId: string) => string;
   onResume: () => void;
   onSelectDecision: (choiceId: string) => void;
   onNextFrame: () => void;
+  onRestartDrill: () => void;
 }
-
 export class MenuModal {
   private readonly root: HTMLElement;
   private readonly cb: MenuCallbacks;
@@ -43,24 +54,97 @@ export class MenuModal {
     return this.root.classList.contains('visible');
   }
 
-  public showMenu(settings: GameSettings, stats: PlayerStats, canResume: boolean): void {
+  public showMenu(
+    settings: GameSettings,
+    stats: PlayerStats,
+    canResume: boolean,
+    opts?: {
+      initialTab?: MenuTab;
+      drillStars?: Record<string, number>;
+      savedSetups?: SavedTableSetup[];
+    }
+  ): void {
     const draft: GameSettings = { ...settings };
+    let activeTab: MenuTab = opts?.initialTab ?? 'match';
+    const drillStars = opts?.drillStars ?? {};
     const isZh = draft.language === 'zh';
 
     const render = (): void => {
       const zh = draft.language === 'zh';
       this.root.classList.add('visible');
-      this.root.innerHTML = `
-        <div class="modal-backdrop">
-          <div class="modal-card menu-card">
-            <div class="modal-header">
-              <div>
-                <h1 class="brand-title">LeaffishPool</h1>
-                <p class="brand-sub">${zh ? '经典胡桃木私人球房 · 6-DOF 仿真台球' : 'Classic Walnut Lounge · 6-DOF Billiards'}</p>
-              </div>
-              <button class="lang-toggle" id="m-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
-            </div>
 
+      const tierLabel = (tier: DrillDefinition['tier']): string => {
+        if (tier === 'fundamentals') return zh ? '基础' : 'Fundamentals';
+        if (tier === 'position') return zh ? '走位与旋转' : 'Position & Spin';
+        return zh ? '实战技巧' : 'Match Craft';
+      };
+      const starsText = (n: number): string => '★'.repeat(n) + '☆'.repeat(Math.max(0, 3 - n));
+
+      const bodyHtml =
+        activeTab === 'drills'
+          ? `
+            <p class="brand-sub" style="margin-bottom:6px">${
+              zh
+                ? '9 关专题训练 · 关完整辅助线或在「职业模拟/VP4 硬核」下通关可获 ★★★ 大师星'
+                : '9 Curated Drills · Pass without Full Assist or on Pro Sim / VP4 Hardcore for ★★★ Mastery'
+            }</p>
+            <div class="drill-grid">
+              ${CORE_DRILLS.map((d) => {
+                const stars = drillStars[d.id] ?? 0;
+                return `
+                  <button class="drill-card" data-drill="${d.id}">
+                    <div class="drill-card-top">
+                      <span class="drill-title">${zh ? d.titleZh : d.titleEn}</span>
+                      <span class="drill-stars">${starsText(stars)}</span>
+                    </div>
+                    <div class="drill-tag">${tierLabel(d.tier)} · ${d.mode === 'snooker' ? (zh ? '斯诺克' : 'Snooker') : d.mode === 'nineBall' ? (zh ? '9 球' : '9-Ball') : zh ? '中式八球' : 'C8'}</div>
+                    <div class="drill-goal">${zh ? d.goalZh : d.goalEn}</div>
+                  </button>`;
+              }).join('')}
+            </div>
+          `
+          : activeTab === 'practice'
+            ? `
+              <div class="menu-grid">
+                <div class="menu-section">
+                  <label class="sec-label">${zh ? '练习球桌制式' : 'Practice Table'}</label>
+                  <div class="seg-row" data-field="mode">
+                    <button class="seg-btn ${draft.mode === 'chinese8' ? 'active' : ''}" data-val="chinese8">${zh ? '中式八球' : 'Chinese 8-Ball'}</button>
+                    <button class="seg-btn ${draft.mode === 'nineBall' ? 'active' : ''}" data-val="nineBall">${zh ? '美式 9 球' : '9-Ball'}</button>
+                    <button class="seg-btn ${draft.mode === 'snooker' ? 'active' : ''}" data-val="snooker">${zh ? '斯诺克 12ft' : 'Snooker 12ft'}</button>
+                  </div>
+                </div>
+                <div class="menu-section">
+                  <label class="sec-label">${zh ? '球桌工况 (Table Condition)' : 'Table Condition'}</label>
+                  <div class="seg-row" data-field="tableCondition">
+                    <button class="seg-btn ${draft.tableCondition === 'club' ? 'active' : ''}" data-val="club">${zh ? '俱乐部慢台' : 'Club Slow'}</button>
+                    <button class="seg-btn ${draft.tableCondition === 'tournament' ? 'active' : ''}" data-val="tournament">${zh ? '赛级标准' : 'Tournament'}</button>
+                    <button class="seg-btn ${draft.tableCondition === 'pro_tight' ? 'active' : ''}" data-val="pro_tight">${zh ? '职业紧袋' : 'Pro Tight'}</button>
+                  </div>
+                </div>
+                <div class="menu-section">
+                  <label class="sec-label">${zh ? '拟真度预设' : 'Realism Preset'}</label>
+                  <div class="seg-row" data-field="realismPreset">
+                    <button class="seg-btn ${draft.realismPreset === 'club' ? 'active' : ''}" data-val="club">${zh ? '俱乐部' : 'Club'}</button>
+                    <button class="seg-btn ${draft.realismPreset === 'pro_sim' ? 'active' : ''}" data-val="pro_sim">${zh ? '职业模拟' : 'Pro Sim'}</button>
+                    <button class="seg-btn ${draft.realismPreset === 'vp4_hardcore' ? 'active' : ''}" data-val="vp4_hardcore">${zh ? 'VP4 硬核' : 'VP4 Hardcore'}</button>
+                  </div>
+                </div>
+                <div class="menu-section">
+                  <label class="sec-label">${zh ? '自由沙盒能力' : 'Sandbox Tools'}</label>
+                  <p class="drill-goal">${
+                    zh
+                      ? '• 按 L 进入俯视摆球编辑器（拖曳任意球、右键隐藏/恢复）<br>• 按 U 随时 10 步撤回并复原上一杆球位与塞点重打<br>• 支持 20 个本地自定义球型存档与 JSON 导出/导入'
+                      : '• Press L for Overhead Ball Editor (drag any ball, RMB toggle)<br>• Press U for 10-step Undo & Retry restoring exact balls & spin<br>• 20 local Saved Setups + compact JSON Export / Import'
+                  }</p>
+                </div>
+              </div>
+              <div class="modal-footer" style="margin-top:12px">
+                ${canResume ? `<button class="btn-secondary" id="m-resume">${zh ? '继续当前' : 'Resume'}</button>` : ''}
+                <button class="btn-primary" id="m-start-practice">${zh ? '进入自由练习沙盒' : 'Launch Practice Sandbox'}</button>
+              </div>
+            `
+            : `
             <div class="menu-grid">
               <div class="menu-section">
                 <label class="sec-label">${zh ? '玩法模式' : 'Game Mode'}</label>
@@ -184,20 +268,57 @@ export class MenuModal {
               <span>${zh ? '斯诺克单杆最高' : 'High Break'}: <b>${stats.highestSnookerBreak}</b></span>
               <span>${zh ? '累计进球' : 'Pots'}: <b>${stats.potsTotal}</b></span>
             </div>
-
             <div class="modal-footer">
               ${canResume ? `<button class="btn-secondary" id="m-resume">${zh ? '继续当前对局' : 'Resume Match'}</button>` : ''}
               <button class="btn-primary" id="m-start">${zh ? '开始新对局' : 'Start New Frame'}</button>
+            </div>`;
+
+      this.root.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal-card menu-card">
+            <div class="modal-header">
+              <div>
+                <h1 class="brand-title">LeaffishPool</h1>
+                <p class="brand-sub">${zh ? '经典胡桃木私人球房 · 6-DOF 仿真台球' : 'Classic Walnut Lounge · 6-DOF Billiards'}</p>
+              </div>
+              <button class="lang-toggle" id="m-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
             </div>
+
+            <div class="menu-tabs">
+              <button class="menu-tab ${activeTab === 'match' ? 'active' : ''}" data-tab="match">${zh ? '快速对战' : 'Quick Match'}</button>
+              <button class="menu-tab ${activeTab === 'practice' ? 'active' : ''}" data-tab="practice">${zh ? '自由练习沙盒' : 'Practice Sandbox'}</button>
+              <button class="menu-tab ${activeTab === 'drills' ? 'active' : ''}" data-tab="drills">${zh ? '9 关专题训练' : '9 Drills'}</button>
+            </div>
+
+            ${bodyHtml}
           </div>
         </div>
       `;
+
+      this.root.querySelectorAll<HTMLButtonElement>('.menu-tab').forEach((tabBtn) => {
+        tabBtn.addEventListener('click', () => {
+          activeTab = tabBtn.dataset.tab as MenuTab;
+          render();
+        });
+      });
+
+      this.root.querySelectorAll<HTMLButtonElement>('.drill-card').forEach((card) => {
+        card.addEventListener('click', () => {
+          const drillId = card.dataset.drill!;
+          this.hide();
+          this.cb.onStartDrill(drillId, draft);
+        });
+      });
+
+      this.root.querySelector('#m-start-practice')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onStartPractice(draft);
+      });
 
       this.root.querySelector('#m-lang')?.addEventListener('click', () => {
         draft.language = draft.language === 'zh' ? 'en' : 'zh';
         render();
       });
-
       this.root.querySelectorAll<HTMLElement>('[data-field]').forEach((group) => {
         const field = group.dataset.field as keyof GameSettings;
         group.querySelectorAll<HTMLButtonElement>('button[data-val]').forEach((btn) => {
@@ -343,5 +464,132 @@ export class MenuModal {
       this.hide();
       this.cb.onNextFrame();
     });
+  }
+
+  public showSetupsModal(setups: SavedTableSetup[], language: Language): void {
+    const zh = language === 'zh';
+    this.root.classList.add('visible');
+    this.root.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card decision-card" style="max-width:520px;text-align:left">
+          <h2 class="dec-title" style="text-align:left">${zh ? '自定义球型存档与 JSON 分享 (最多 20 槽)' : 'Saved Table Setups & JSON (20 Slots)'}</h2>
+          <div style="display:flex;gap:8px;margin-bottom:10px">
+            <input class="setup-input" id="setup-name-input" placeholder="${zh ? '输入当前球型名称（如：中袋低杆练习）' : 'Name current table setup...'}" />
+            <button class="btn-primary" id="setup-save-btn" style="white-space:nowrap">${zh ? '保存当前' : 'Save Current'}</button>
+          </div>
+          <div class="setup-list" id="setup-list-box">
+            ${
+              setups.length === 0
+                ? `<p class="drill-goal">${zh ? '暂无保存球型。先按 L 拖拽摆球或击出想练的球型，再点「保存当前」。' : 'No saved setups yet. Arrange balls with L and click Save Current.'}</p>`
+                : setups
+                    .map(
+                      (s) => `
+                <div class="setup-row">
+                  <div>
+                    <div class="setup-name">${s.name}</div>
+                    <div class="setup-meta">${s.mode} · ${s.balls.length} ${zh ? '颗球' : 'balls'}</div>
+                  </div>
+                  <div style="display:flex;gap:5px">
+                    <button class="practice-btn" data-load="${s.id}">${zh ? '载入' : 'Load'}</button>
+                    <button class="practice-btn" data-export="${s.id}">JSON</button>
+                    <button class="practice-btn" data-del="${s.id}">✕</button>
+                  </div>
+                </div>`
+                    )
+                    .join('')
+            }
+          </div>
+          <div style="margin-top:8px">
+            <label class="sec-label">${zh ? '导入 / 导出紧凑 JSON' : 'Import / Export Compact JSON'}</label>
+            <textarea class="setup-input" id="setup-json-box" rows="3" placeholder="${zh ? '粘贴球型 JSON 到此处后点击「导入并载入」...' : 'Paste setup JSON here and click Import...'}"></textarea>
+            <div id="setup-json-msg" class="drill-goal" style="margin-top:4px"></div>
+          </div>
+          <div class="modal-footer" style="margin-top:10px">
+            <button class="btn-secondary" id="setup-import-btn">${zh ? '导入 JSON 并载入' : 'Import JSON'}</button>
+            <button class="btn-primary" id="setup-close-btn">${zh ? '返回球桌' : 'Back to Table'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const nameInput = this.root.querySelector<HTMLInputElement>('#setup-name-input')!;
+    const jsonBox = this.root.querySelector<HTMLTextAreaElement>('#setup-json-box')!;
+    const msgEl = this.root.querySelector<HTMLElement>('#setup-json-msg')!;
+
+    this.root.querySelector('#setup-save-btn')?.addEventListener('click', () => {
+      this.cb.onSaveSetup(nameInput.value);
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-load]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.hide();
+        this.cb.onLoadSetup(b.dataset.load!);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-export]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const txt = this.cb.onExportSetupJson(b.dataset.export!);
+        jsonBox.value = txt;
+        jsonBox.select();
+        if (navigator.clipboard) {
+          void navigator.clipboard.writeText(txt).catch(() => {});
+        }
+        msgEl.textContent = zh ? '✓ 已生成 JSON（并尝试复制到剪贴板）' : '✓ JSON exported (copied to clipboard if allowed)';
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-del]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.cb.onDeleteSetup(b.dataset.del!);
+      });
+    });
+    this.root.querySelector('#setup-import-btn')?.addEventListener('click', () => {
+      const ok = this.cb.onImportSetupJson(jsonBox.value);
+      if (ok) {
+        this.hide();
+      } else {
+        msgEl.textContent = zh ? '✕ JSON 格式无效或缺少白球' : '✕ Invalid setup JSON or missing cue ball';
+      }
+    });
+    this.root.querySelector('#setup-close-btn')?.addEventListener('click', () => {
+      this.hide();
+      this.cb.onResume();
+    });
+  }
+
+  public showDrillResult(params: {
+    title: string;
+    passed: boolean;
+    starsEarned: number;
+    detail: string;
+    nextDrillId: string | null;
+    language: Language;
+  }): void {
+    const zh = params.language === 'zh';
+    const starsStr = '★'.repeat(params.starsEarned) + '☆'.repeat(Math.max(0, 3 - params.starsEarned));
+    this.root.classList.add('visible');
+    this.root.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card decision-card">
+          <div class="win-crown">${params.passed ? starsStr : '○'}</div>
+          <h2 class="dec-title">${params.title} · ${params.passed ? (zh ? '通关！' : 'Passed!') : zh ? '继续加油' : 'Try Again'}</h2>
+          <p class="dec-detail">${params.detail}</p>
+          <div class="modal-footer">
+            <button class="btn-secondary" id="dr-retry">${zh ? '再练一次' : 'Retry Drill'}</button>
+            ${params.nextDrillId ? `<button class="btn-primary" id="dr-next">${zh ? '下一训练关' : 'Next Drill'}</button>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+    this.root.querySelector('#dr-retry')?.addEventListener('click', () => {
+      this.hide();
+      this.cb.onRestartDrill();
+    });
+    if (params.nextDrillId) {
+      this.root.querySelector('#dr-next')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onStartDrill(params.nextDrillId!, {
+          // GameApp uses its current settings when launching next drill
+        } as GameSettings);
+      });
+    }
   }
 }

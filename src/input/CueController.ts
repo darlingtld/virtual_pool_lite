@@ -81,6 +81,7 @@ export interface CueControllerCallbacks {
   canLookAround: () => boolean;
   canZoom: () => boolean;
   isBallInHand: () => boolean;
+  isLayoutEditing: () => boolean;
   isAimCameraActive: () => boolean;
   isReplaying: () => boolean;
   getStrokeMode: () => StrokeMode;
@@ -117,6 +118,11 @@ export interface CueControllerCallbacks {
   ) => void;
   onBallInHandMove: (ndcX: number, ndcY: number) => void;
   onBallInHandConfirm: () => void;
+  onLayoutMouseDown: (ndcX: number, ndcY: number, button: number) => void;
+  onLayoutMouseMove: (ndcX: number, ndcY: number) => void;
+  onLayoutMouseUp: () => void;
+  onToggleLayoutEdit: () => void;
+  onUndoShot: () => void;
   onCanvasClick: (ndcX: number, ndcY: number) => void;
 }
 
@@ -526,6 +532,11 @@ export class CueController {
 
       const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
 
+      if (this.cb.isLayoutEditing()) {
+        this.cb.onLayoutMouseDown(ndcX, ndcY, e.button);
+        return;
+      }
+
       if (this.cb.isBallInHand()) {
         if (e.button === 0) {
           this.cb.onBallInHandMove(ndcX, ndcY);
@@ -533,7 +544,6 @@ export class CueController {
         }
         return;
       }
-
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
 
@@ -559,6 +569,10 @@ export class CueController {
     });
 
     window.addEventListener('mouseup', (e) => {
+      if (this.cb.isLayoutEditing()) {
+        this.cb.onLayoutMouseUp();
+        return;
+      }
       if (e.button === 2) {
         this.rightMouseDown = false;
       }
@@ -571,12 +585,16 @@ export class CueController {
       }
     });
     window.addEventListener('mousemove', (e) => {
+      if (this.cb.isLayoutEditing()) {
+        const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
+        this.cb.onLayoutMouseMove(ndcX, ndcY);
+        return;
+      }
       if (this.cb.isBallInHand()) {
         const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
         this.cb.onBallInHandMove(ndcX, ndcY);
         return;
       }
-
       if (!this.cb.canInteract() && !this.cb.canLookAround()) return;
 
       // In native macOS host when locked, deltas come via __vpNativeMouseDelta
@@ -655,8 +673,23 @@ export class CueController {
       Digit4: true,
       Digit5: true,
       Digit6: true,
+      KeyG: true,
+      KeyP: true,
+      KeyF: true,
+      KeyK: true,
+      KeyU: true,
+      KeyL: true,
+      KeyN: true,
+      Tab: true,
     };
     window.addEventListener('keydown', (e) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        if (e.code === 'Escape') {
+          (e.target as HTMLElement).blur();
+        }
+        return;
+      }
       this.cb.onUnlockAudio();
       // Prevent browser/WKWebView default handling on all game keys (eliminates macOS NSBeep on hold/repeat!)
       if (!e.metaKey && !e.ctrlKey && GAME_KEYS[e.code]) {
@@ -767,8 +800,18 @@ export class CueController {
           this.cb.onChalkCue();
         }
         return;
+      } else if (e.code === 'KeyU') {
+        if (!this.state.isStroking && !this.state.isCharging) {
+          this.cb.onUndoShot();
+        }
+        return;
+      } else if (e.code === 'KeyL') {
+        if (!this.state.isStroking && !this.state.isCharging) {
+          this.releaseLock();
+          this.cb.onToggleLayoutEdit();
+        }
+        return;
       }
-
       if (e.code === 'KeyT') {
         this.cb.onToggleAimAssist();
       } else if (e.code === 'KeyM') {

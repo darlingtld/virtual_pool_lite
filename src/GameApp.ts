@@ -11,10 +11,11 @@ import type {
   ImpactEvent,
   PlayerStats,
   ReplayCameraMode,
+  SessionKind,
   TableSpec,
   TurnDecision,
 } from './types/game';
-import { evaluateCloseBallState, FIXED_DT, PhysicsWorld } from './physics/PhysicsWorld';
+import { createBallState, evaluateCloseBallState, FIXED_DT, PhysicsWorld } from './physics/PhysicsWorld';
 import { resolveTableSpec } from './physics/tableSpecs';
 import {
   applyChalkWear,
@@ -24,6 +25,16 @@ import {
   type StrokeStraightnessResult,
 } from './physics/cueKit';
 import { computeMinCueElevationDeg } from './physics/cueClearance';
+import {
+  CORE_DRILLS,
+  evaluateDrillShot,
+  getDrillById,
+  startDrillRun,
+  type DrillDefinition,
+  type DrillLayout,
+  type DrillRunState,
+} from './practice/drills';
+import { PracticeManager, type SavedTableSetup } from './practice/PracticeManager';
 import { Chinese8BallEngine } from './rules/Chinese8BallEngine';
 import { NineBallEngine } from './rules/NineBallEngine';
 import { SnookerEngine } from './rules/SnookerEngine';
@@ -40,7 +51,7 @@ import {
   powerNormToSpeed,
 } from './input/CueController';
 import { HudOverlay } from './ui/HudOverlay';
-import { MenuModal } from './ui/MenuModal';
+import { MenuModal, type MenuTab } from './ui/MenuModal';
 
 const LEGACY_SETTINGS_KEY = 'leaffish_pool_settings_v1';
 const SETTINGS_KEY = 'leaffish_settings_v2';
@@ -140,6 +151,13 @@ export class GameApp {
   private replayAccum = 0;
   private replayElapsed = 0;
 
+  // M3 Practice Sandbox, L Ball Editor, 10-step U Undo & 9 Drills
+  private sessionKind: SessionKind = 'match';
+  private readonly practiceManager = new PracticeManager();
+  private activeDrill: DrillDefinition | null = null;
+  private drillRun: DrillRunState | null = null;
+  private draggingBallId: number | null = null;
+
   private physicsAccum = 0;
   private lastRafMs = 0;
   private simTimeElapsed = 0;
@@ -154,7 +172,9 @@ export class GameApp {
     this.lounge.scene.add(this.aimAssist.group);
 
     this.hud = new HudOverlay(hudRoot, {
-      onOpenMenu: () => this.openMenu(),
+      onOpenMenu: () => this.openMenu('match'),
+      onOpenSetupsModal: () => this.openSetupsModal(),
+      onOpenDrillsModal: () => this.openMenu('drills'),
       onToggleRulesHelp: () => this.hud.toggleRulesDrawer(),
       onToggleStrokeMode: () => this.toggleStrokeMode(),
       onCycleAimAssist: () => this.cycleAimAssist(),
@@ -166,6 +186,9 @@ export class GameApp {
       },
       onReplayRateStep: (delta) => this.stepReplayRate(delta),
       onReplayCameraSelect: (cam) => this.selectReplayCamera(cam),
+      onUndoShot: () => this.undoPracticeShot(),
+      onToggleLayoutEdit: () => this.toggleLayoutEdit(),
+      onResetPracticeOrDrill: () => this.resetPracticeOrDrill(),
       onZoomStep: (delta) => this.cameraRig.adjustZoom(delta, this.world.spec),
       onSpinChange: (tx, ty) => this.controller.setSpin(tx, ty),
       onSpinReset: () => this.controller.resetSpinAndElevation(),
@@ -184,10 +207,48 @@ export class GameApp {
     });
 
     this.modal = new MenuModal(modalRoot, {
-      onApplySettings: (next, restart) => this.applySettings(next, restart),
+      onApplySettings: (next, restart) => {
+        if (restart) {
+          this.sessionKind = 'match';
+          this.activeDrill = null;
+          this.drillRun = null;
+        }
+        this.applySettings(next, restart);
+      },
+      onStartPractice: (next) => this.startPractice(next),
+      onStartDrill: (drillId, next) => this.startDrill(drillId, next),
+      onSaveSetup: (name) => {
+        this.practiceManager.saveCurrentSetup({
+          name,
+          mode: this.settings.mode,
+          tableCondition: this.settings.tableCondition,
+          aimYaw: this.controller.state.yaw,
+          balls: this.world.balls,
+        });
+        this.modal.showSetupsModal(this.practiceManager.getSavedSetups(), this.settings.language);
+      },
+      onLoadSetup: (setupId) => {
+        const found = this.practiceManager.getSavedSetups().find((s) => s.id === setupId);
+        if (found) this.loadSavedSetup(found);
+      },
+      onDeleteSetup: (setupId) => {
+        this.practiceManager.deleteSetup(setupId);
+        this.modal.showSetupsModal(this.practiceManager.getSavedSetups(), this.settings.language);
+      },
+      onImportSetupJson: (json) => {
+        const imported = this.practiceManager.importSetupJson(json);
+        if (!imported) return false;
+        this.loadSavedSetup(imported);
+        return true;
+      },
+      onExportSetupJson: (setupId) => {
+        const found = this.practiceManager.getSavedSetups().find((s) => s.id === setupId);
+        return found ? this.practiceManager.exportSetupJson(found) : '';
+      },
       onResume: () => this.resumeFromMenu(),
       onSelectDecision: (choiceId) => this.resolveDecision(choiceId),
       onNextFrame: () => this.startNewFrame(),
+      onRestartDrill: () => this.resetPracticeOrDrill(),
     });
 
     this.controller = new CueController(this.lounge.renderer.domElement, {
@@ -196,9 +257,11 @@ export class GameApp {
         this.phase !== 'MENU' &&
         this.phase !== 'DECISION' &&
         this.phase !== 'FRAME_OVER' &&
-        this.phase !== 'BALL_IN_HAND',
+        this.phase !== 'BALL_IN_HAND' &&
+        this.phase !== 'LAYOUT_EDIT',
       canZoom: () => this.phase !== 'MENU' && this.phase !== 'DECISION' && this.phase !== 'FRAME_OVER',
       isBallInHand: () => this.phase === 'BALL_IN_HAND',
+      isLayoutEditing: () => this.phase === 'LAYOUT_EDIT',
       isAimCameraActive: () => this.cameraRig.mode === 'aim',
       isReplaying: () => this.phase === 'REPLAYING',
       getStrokeMode: () => this.settings.strokeMode,
@@ -226,7 +289,7 @@ export class GameApp {
       onToggleStrokeMode: () => this.toggleStrokeMode(),
       onToggleMenu: () => {
         if (this.phase === 'MENU') this.resumeFromMenu();
-        else this.openMenu();
+        else this.openMenu('match');
       },
       onToggleRulesHelp: () => this.hud.toggleRulesDrawer(),
       onNominateSnookerColor: (num) => this.engine.setNominatedColor(num),
@@ -235,9 +298,15 @@ export class GameApp {
       },
       onBallInHandMove: (ndcX, ndcY) => this.handleBallInHandMove(ndcX, ndcY),
       onBallInHandConfirm: () => this.confirmBallInHand(),
+      onLayoutMouseDown: (ndcX, ndcY, btn) => this.handleLayoutMouseDown(ndcX, ndcY, btn),
+      onLayoutMouseMove: (ndcX, ndcY) => this.handleLayoutMouseMove(ndcX, ndcY),
+      onLayoutMouseUp: () => {
+        this.draggingBallId = null;
+      },
+      onToggleLayoutEdit: () => this.toggleLayoutEdit(),
+      onUndoShot: () => this.undoPracticeShot(),
       onCanvasClick: (ndcX, ndcY) => this.handleCanvasClick(ndcX, ndcY),
     });
-
     window.addEventListener('resize', () => {
       this.lounge.resize(window.innerWidth, window.innerHeight);
     });
@@ -416,12 +485,236 @@ export class GameApp {
     }
   }
 
-  private openMenu(): void {
+  private openMenu(initialTab: MenuTab = 'match'): void {
     if (this.phase === 'MENU') return;
     this.phaseBeforeMenu = this.phase;
     this.phase = 'MENU';
     this.controller.releaseLock();
-    this.modal.showMenu(this.settings, this.stats, true);
+    this.modal.showMenu(this.settings, this.stats, true, {
+      initialTab,
+      drillStars: this.practiceManager.getAllDrillStars(),
+      savedSetups: this.practiceManager.getSavedSetups(),
+    });
+  }
+
+  private openSetupsModal(): void {
+    if (this.phase === 'MENU') return;
+    this.phaseBeforeMenu = this.phase;
+    this.phase = 'MENU';
+    this.controller.releaseLock();
+    this.modal.showSetupsModal(this.practiceManager.getSavedSetups(), this.settings.language);
+  }
+
+  public startPractice(next?: GameSettings): void {
+    if (next && next.mode) {
+      this.settings = { ...this.settings, ...next };
+      this.sound.setEnabled(this.settings.soundEnabled);
+      this.saveSettings();
+    }
+    this.sessionKind = 'practice';
+    this.activeDrill = null;
+    this.drillRun = null;
+    this.practiceManager.clearUndo();
+    this.initMode(this.settings.mode);
+  }
+
+  public startDrill(drillId: string, next?: GameSettings): void {
+    const drill = getDrillById(drillId);
+    if (!drill) return;
+    if (next && next.language) {
+      this.settings = { ...this.settings, ...next, mode: drill.mode };
+    } else {
+      this.settings = { ...this.settings, mode: drill.mode };
+    }
+    this.sound.setEnabled(this.settings.soundEnabled);
+    this.saveSettings();
+
+    this.sessionKind = 'drill';
+    this.activeDrill = drill;
+    this.practiceManager.clearUndo();
+    this.lastShotRecord = null;
+
+    const spec = this.getActiveTableSpec();
+    this.engine = this.createEngineForMode(drill.mode);
+    this.world = new PhysicsWorld(spec);
+    this.lounge.rebuildTable(spec, this.settings.feltTheme);
+    this.drillRun = startDrillRun(drill, spec);
+    this.applyDrillLayout(this.drillRun.currentLayout);
+  }
+
+  private applyDrillLayout(layout: DrillLayout): void {
+    this.modal.hide();
+    this.isBreakShotFlag = false;
+    this.sound.resetPocketCounts();
+    this.world.reset(layout.balls.map((b) => ({ ...b })));
+    this.lounge.syncBalls(this.world.balls, this.world.spec);
+    this.controller.resetSpinAndElevation();
+    this.controller.cancelStroke();
+    this.cueFollowThrough = null;
+    this.activeCue = layout.preferredCue;
+    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    if (typeof layout.preferredElevationDeg === 'number') {
+      this.controller.setElevation(layout.preferredElevationDeg);
+    }
+    this.controller.state.yaw = layout.initialYaw;
+    this.phase = 'AIMING';
+    this.cameraRig.snapToAim(this.world.getCueBall(), layout.initialYaw, this.world.spec);
+    this.syncHudNow();
+  }
+
+  private resetPracticeOrDrill(): void {
+    if (this.sessionKind === 'drill' && this.activeDrill) {
+      this.startDrill(this.activeDrill.id);
+    } else if (this.sessionKind === 'practice') {
+      this.practiceManager.clearUndo();
+      this.startNewFrame();
+    }
+  }
+
+  private loadSavedSetup(setup: SavedTableSetup): void {
+    this.sessionKind = 'practice';
+    this.activeDrill = null;
+    this.drillRun = null;
+    this.practiceManager.clearUndo();
+    this.settings = { ...this.settings, mode: setup.mode, tableCondition: setup.tableCondition };
+    this.saveSettings();
+    const spec = this.getActiveTableSpec();
+    this.engine = this.createEngineForMode(setup.mode);
+    this.world = new PhysicsWorld(spec);
+    this.lounge.rebuildTable(spec, this.settings.feltTheme);
+    const balls = setup.balls.map((b) =>
+      createBallState({
+        id: b.id,
+        number: b.number,
+        kind: b.kind,
+        colorHex: b.colorHex,
+        points: b.points,
+        x: b.x,
+        z: b.z,
+        radius: spec.ballRadius,
+      })
+    );
+    this.world.reset(balls);
+    this.lounge.syncBalls(this.world.balls, this.world.spec);
+    this.controller.resetSpinAndElevation();
+    this.controller.state.yaw = setup.aimYaw;
+    this.activeCue = 'play_cue';
+    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.phase = 'AIMING';
+    this.cameraRig.snapToAim(this.world.getCueBall(), setup.aimYaw, this.world.spec);
+    this.syncHudNow();
+  }
+
+  private undoPracticeShot(): void {
+    if (this.sessionKind === 'match') return;
+    if (this.phase === 'SIMULATING' || this.phase === 'REPLAYING' || this.phase === 'MENU') return;
+    const snap = this.practiceManager.popUndo();
+    if (!snap) return;
+    this.world.reset(snap.balls);
+    this.lounge.syncBalls(this.world.balls, this.world.spec);
+    this.controller.cancelStroke();
+    this.controller.state.yaw = snap.aimYaw;
+    this.controller.setSpin(snap.tipX, snap.tipY);
+    this.controller.setElevation(snap.elevationDeg);
+    this.controller.setPowerLimit(snap.powerLimit);
+    this.activeCue = snap.activeCue;
+    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.phase = 'AIMING';
+    this.cameraRig.snapToAim(this.world.getCueBall(), snap.aimYaw, this.world.spec);
+    this.syncHudNow();
+  }
+
+  private toggleLayoutEdit(): void {
+    if (this.sessionKind !== 'practice') return;
+    if (this.phase === 'LAYOUT_EDIT') {
+      this.draggingBallId = null;
+      this.phase = 'AIMING';
+      this.cameraRig.snapToAim(this.world.getCueBall(), this.controller.state.yaw, this.world.spec);
+      this.syncHudNow();
+    } else if (this.phase === 'AIMING' || this.phase === 'BALL_IN_HAND') {
+      this.controller.cancelStroke();
+      this.controller.releaseLock();
+      this.draggingBallId = null;
+      this.phase = 'LAYOUT_EDIT';
+      this.cameraRig.setMode('overhead', this.world.spec, this.world.getCueBall(), this.controller.state.yaw);
+      this.syncHudNow();
+    }
+  }
+
+  private handleLayoutMouseDown(ndcX: number, ndcY: number, button: number): void {
+    const pickedId = this.lounge.pickBallAtScreen(ndcX, ndcY, this.world.balls);
+    if (button === 2) {
+      if (pickedId !== null && pickedId !== 0) {
+        const b = this.world.balls.find((x) => x.id === pickedId);
+        if (b) {
+          b.active = false;
+          b.pocketed = true;
+          this.lounge.syncBalls(this.world.balls, this.world.spec);
+        }
+      } else {
+        const pt = this.lounge.screenToTablePoint(ndcX, ndcY);
+        const hiddenBall = this.world.balls.find((x) => x.id !== 0 && (!x.active || x.pocketed));
+        if (pt && hiddenBall) {
+          const pos = this.clampBallInTableNoOverlap(hiddenBall.id, pt.x, pt.z);
+          if (pos) {
+            hiddenBall.x = pos.x;
+            hiddenBall.y = this.world.spec.ballRadius;
+            hiddenBall.z = pos.z;
+            hiddenBall.vx = 0;
+            hiddenBall.vy = 0;
+            hiddenBall.vz = 0;
+            hiddenBall.wx = 0;
+            hiddenBall.wy = 0;
+            hiddenBall.wz = 0;
+            hiddenBall.active = true;
+            hiddenBall.pocketed = false;
+            this.lounge.syncBalls(this.world.balls, this.world.spec);
+          }
+        }
+      }
+      return;
+    }
+    if (button === 0 && pickedId !== null) {
+      this.draggingBallId = pickedId;
+    }
+  }
+
+  private handleLayoutMouseMove(ndcX: number, ndcY: number): void {
+    if (this.draggingBallId === null) return;
+    const pt = this.lounge.screenToTablePoint(ndcX, ndcY);
+    if (!pt) return;
+    const pos = this.clampBallInTableNoOverlap(this.draggingBallId, pt.x, pt.z);
+    if (!pos) return;
+    const b = this.world.balls.find((x) => x.id === this.draggingBallId);
+    if (b) {
+      b.x = pos.x;
+      b.y = this.world.spec.ballRadius;
+      b.z = pos.z;
+      b.vx = 0;
+      b.vy = 0;
+      b.vz = 0;
+      b.wx = 0;
+      b.wy = 0;
+      b.wz = 0;
+      this.lounge.syncBalls(this.world.balls, this.world.spec);
+    }
+  }
+
+  private clampBallInTableNoOverlap(
+    ballId: number,
+    rawX: number,
+    rawZ: number
+  ): { x: number; z: number } | null {
+    const spec = this.world.spec;
+    const R = spec.ballRadius;
+    const x = Math.max(-spec.halfL + R + 0.006, Math.min(spec.halfL - R - 0.006, rawX));
+    const z = Math.max(-spec.halfW + R + 0.006, Math.min(spec.halfW - R - 0.006, rawZ));
+    const minSep = 2 * R + 0.002;
+    for (const other of this.world.balls) {
+      if (!other.active || other.pocketed || other.id === ballId) continue;
+      if (Math.hypot(x - other.x, z - other.z) < minSep) return null;
+    }
+    return { x, z };
   }
 
   private resumeFromMenu(): void {
@@ -432,9 +725,9 @@ export class GameApp {
   }
 
   private isAITurn(): boolean {
+    if (this.sessionKind !== 'match') return false;
     return this.settings.opponentType === 'ai' && this.engine.activePlayer === 1;
   }
-
   private canHumanInteract(): boolean {
     if (
       this.phase === 'MENU' ||
@@ -749,8 +1042,19 @@ export class GameApp {
       enforceDoubleHit: isHumanShot ? this.settings.enforceDoubleHit : false,
     };
 
-    // Capture deterministic replay snapshot BEFORE mutating physics world (works for both human & AI!)
+    // Capture deterministic replay & practice undo snapshot BEFORE mutating physics world
     const initialBallsSnapshot = this.world.balls.map((b) => ({ ...b }));
+    if (isHumanShot && this.sessionKind !== 'match') {
+      this.practiceManager.pushSnapshot({
+        balls: initialBallsSnapshot,
+        aimYaw: yaw,
+        tipX,
+        tipY,
+        elevationDeg,
+        powerLimit: this.controller.state.powerLimit,
+        activeCue: activeCueForShot,
+      });
+    }
     const ok = this.world.applyCueStrike(0, strikePayload);
     if (!ok) return;
 
@@ -760,8 +1064,6 @@ export class GameApp {
       targetPocketIndex: this.manualPocketCall ?? this.predictedPocketCall ?? 2,
       spec: this.world.spec,
     };
-
-    // Apply Chalk Wear & display 1.8s Stroke Straightness telemetry on human strikes
     if (isHumanShot) {
       this.chalkLevel = applyChalkWear(
         this.chalkLevel,
@@ -817,6 +1119,76 @@ export class GameApp {
     if (this.lastShotRecord && events.pottedBalls.length > 0) {
       this.lastShotRecord.targetPocketIndex = events.pottedBalls[0].pocketIndex;
     }
+
+    // ---- M3 Practice Sandbox post-shot flow (no AI turn, instant respawn on scratch) ----
+    if (this.sessionKind === 'practice') {
+      if (this.activeCue === 'break_cue' || this.activeCue === 'jump_cue') {
+        this.activeCue = 'play_cue';
+        this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+      }
+      const cue = this.world.getCueBall();
+      if (!cue || !cue.active || cue.pocketed) {
+        placeCueBall(this.world.balls, this.world.spec.headStringX - 0.12, 0, this.world.spec);
+      }
+      this.lounge.syncBalls(this.world.balls, this.world.spec);
+      this.controller.resetSpinAndElevation();
+      this.phase = 'AIMING';
+      this.cameraRig.snapToAim(this.world.getCueBall(), this.controller.state.yaw, this.world.spec);
+      this.syncHudNow();
+      return;
+    }
+
+    // ---- M3 Curated Drill post-shot evaluation ----
+    if (this.sessionKind === 'drill' && this.activeDrill && this.drillRun) {
+      const { nextState, loadNewLayout } = evaluateDrillShot(
+        this.activeDrill,
+        this.drillRun,
+        events,
+        this.world.balls,
+        this.world.spec
+      );
+      this.drillRun = nextState;
+      if (nextState.completed) {
+        const starsEarned = this.practiceManager.recordDrillCompletion(
+          this.activeDrill.id,
+          nextState.passed,
+          nextState.misses,
+          this.settings.aimAssist,
+          this.settings.realismPreset
+        );
+        const curIdx = CORE_DRILLS.findIndex((d) => d.id === this.activeDrill!.id);
+        const nextDrillId = curIdx >= 0 && curIdx + 1 < CORE_DRILLS.length ? CORE_DRILLS[curIdx + 1].id : null;
+        this.phase = 'FRAME_OVER';
+        this.controller.releaseLock();
+        const isZh = this.settings.language === 'zh';
+        this.modal.showDrillResult({
+          title: isZh ? this.activeDrill.titleZh : this.activeDrill.titleEn,
+          passed: nextState.passed,
+          starsEarned,
+          detail: isZh ? nextState.lastFeedbackZh : nextState.lastFeedbackEn,
+          nextDrillId,
+          language: this.settings.language,
+        });
+        this.syncHudNow();
+        return;
+      }
+      if (loadNewLayout) {
+        this.applyDrillLayout(nextState.currentLayout);
+        return;
+      }
+      const cue = this.world.getCueBall();
+      if (!cue || !cue.active || cue.pocketed) {
+        placeCueBall(this.world.balls, this.world.spec.headStringX - 0.12, 0, this.world.spec);
+      }
+      this.lounge.syncBalls(this.world.balls, this.world.spec);
+      this.controller.resetSpinAndElevation();
+      this.phase = 'AIMING';
+      this.cameraRig.snapToAim(this.world.getCueBall(), this.controller.state.yaw, this.world.spec);
+      this.syncHudNow();
+      return;
+    }
+
+    // ---- Standard Match flow ----
     // Auto-return to Play Cue after Break or Jump shots so player never miscues on the next shot
     if (this.activeCue === 'break_cue' || this.activeCue === 'jump_cue') {
       this.activeCue = 'play_cue';
@@ -846,7 +1218,6 @@ export class GameApp {
 
     this.applyTurnDecision(decision);
   }
-
   private applyTurnDecision(decision: TurnDecision): void {
     this.lounge.syncBalls(this.world.balls, this.world.spec);
     this.controller.resetSpinAndElevation();
@@ -1017,11 +1388,54 @@ export class GameApp {
         rate: this.replayRates[this.replayRateIdx],
         camMode: this.replayCamMode,
       },
+      practice: {
+        sessionKind: this.sessionKind,
+        undoCount: this.practiceManager.getUndoCount(),
+        layoutEditing: this.phase === 'LAYOUT_EDIT',
+        drillTitleZh: this.activeDrill?.titleZh,
+        drillTitleEn: this.activeDrill?.titleEn,
+        drillProgressZh:
+          this.activeDrill && this.drillRun
+            ? this.activeDrill.continuousClear
+              ? this.drillRun.stageStep === 0
+                ? '第 1 步：进球并走位入圈'
+                : '第 2 步：清台剩余球'
+              : `第 ${Math.min(this.drillRun.trialIndex + 1, this.activeDrill.totalTrials)}/${this.activeDrill.totalTrials} 题 · 成功 ${this.drillRun.successes}/${this.activeDrill.requiredSuccesses}`
+            : undefined,
+        drillProgressEn:
+          this.activeDrill && this.drillRun
+            ? this.activeDrill.continuousClear
+              ? this.drillRun.stageStep === 0
+                ? 'Step 1: Pot & Land in Zone'
+                : 'Step 2: Clear Table'
+              : `Trial ${Math.min(this.drillRun.trialIndex + 1, this.activeDrill.totalTrials)}/${this.activeDrill.totalTrials} · Score ${this.drillRun.successes}/${this.activeDrill.requiredSuccesses}`
+            : undefined,
+        drillFeedbackZh: this.drillRun?.lastFeedbackZh,
+        drillFeedbackEn: this.drillRun?.lastFeedbackEn,
+      },
     };
   }
 
-  private syncHudNow(): void {
+  private getEffectiveHudState(): HudSnapshot {
     const hud = this.engine.getHudState(this.world.balls);
+    if (this.sessionKind === 'practice') {
+      hud.statusTextZh =
+        this.phase === 'LAYOUT_EDIT'
+          ? '摆球编辑：左键拖动任意球 · 右键隐藏/恢复目标球 · 按 L 完成'
+          : '自由练习沙盒 · 无限击球 · 按 L 摆球 · 按 U 撤回重打';
+      hud.statusTextEn =
+        this.phase === 'LAYOUT_EDIT'
+          ? 'Layout Editor: LMB Drag Balls · RMB Remove/Restore · Press L Done'
+          : 'Practice Sandbox · Free Shooting · L Layout · U Undo';
+    } else if (this.sessionKind === 'drill' && this.drillRun) {
+      hud.statusTextZh = this.drillRun.lastFeedbackZh;
+      hud.statusTextEn = this.drillRun.lastFeedbackEn;
+    }
+    return hud;
+  }
+
+  private syncHudNow(): void {
+    const hud = this.getEffectiveHudState();
     const aiLabel = AI_LABELS[this.settings.aiDifficulty];
     const showAim = this.phase === 'AIMING' || this.phase === 'STROKE';
     const effElev = Math.max(this.controller.state.elevationDeg, this.controller.state.effectiveElevationDeg);
@@ -1192,7 +1606,7 @@ export class GameApp {
     }
 
     // Aim assist overlay & target highlights
-    const hud = this.engine.getHudState(this.world.balls);
+    const hud = this.getEffectiveHudState();
     const legalTargetSet = new Set<number>(hud.legalTargetIds);
     const showAim = this.phase === 'AIMING' || this.phase === 'STROKE';
     if (showAim) {
@@ -1219,10 +1633,11 @@ export class GameApp {
       this.aimAssist.setVisible(false);
     }
 
-    // 3D cloth target halo rings for legal balls (plus warning ring if aiming at illegal ball)
+    const nowSec = performance.now() * 0.001;
     // 3D cloth target halo rings (respects Realism Preset showTargetHalos flag!)
     const showTargetRings =
       this.settings.showTargetHalos &&
+      this.sessionKind === 'match' &&
       !this.isAITurn() &&
       !hud.frameOver &&
       (this.phase === 'AIMING' || this.phase === 'STROKE' || this.phase === 'BALL_IN_HAND');
@@ -1232,8 +1647,22 @@ export class GameApp {
       showAim ? this.predictedFirstBallId : null,
       this.isBreakShotFlag,
       showTargetRings,
-      performance.now() * 0.001
+      nowSec
     );
+
+    // 3D Drill Position Target Zone ring on green cloth!
+    const zone =
+      this.sessionKind === 'drill' && this.drillRun && this.phase !== 'REPLAYING'
+        ? this.drillRun.currentLayout.targetZone
+        : null;
+    this.lounge.setPracticeTargetZone(
+      zone !== null,
+      zone?.x ?? 0,
+      zone?.z ?? 0,
+      zone?.radius ?? 0.15,
+      nowSec
+    );
+
     // Ball-in-hand & pocket call markers
     this.lounge.setBallInHandIndicator(
       this.phase === 'BALL_IN_HAND',
@@ -1243,7 +1672,7 @@ export class GameApp {
     );
 
     this.lounge.setPocketCallMarkers(
-      hud.needsPocketCall && showAim,
+      this.sessionKind === 'match' && hud.needsPocketCall && showAim,
       this.manualPocketCall ?? this.predictedPocketCall
     );
 
