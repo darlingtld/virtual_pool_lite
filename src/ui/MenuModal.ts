@@ -1,0 +1,251 @@
+import type {
+  AIDifficulty,
+  AimAssistLevel,
+  FeltTheme,
+  GameMode,
+  GameSettings,
+  Language,
+  OpponentType,
+  PendingDecision,
+  PlayerStats,
+  StrokeMode,
+} from '../types/game';
+
+export interface MenuCallbacks {
+  onApplySettings: (next: GameSettings, restartFrame: boolean) => void;
+  onResume: () => void;
+  onSelectDecision: (choiceId: string) => void;
+  onNextFrame: () => void;
+}
+
+export class MenuModal {
+  private readonly root: HTMLElement;
+  private readonly cb: MenuCallbacks;
+
+  constructor(root: HTMLElement, callbacks: MenuCallbacks) {
+    this.root = root;
+    this.cb = callbacks;
+  }
+
+  public hide(): void {
+    this.root.innerHTML = '';
+    this.root.classList.remove('visible');
+  }
+
+  public isOpen(): boolean {
+    return this.root.classList.contains('visible');
+  }
+
+  public showMenu(settings: GameSettings, stats: PlayerStats, canResume: boolean): void {
+    const draft: GameSettings = { ...settings };
+    const isZh = draft.language === 'zh';
+
+    const render = (): void => {
+      const zh = draft.language === 'zh';
+      this.root.classList.add('visible');
+      this.root.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal-card menu-card">
+            <div class="modal-header">
+              <div>
+                <h1 class="brand-title">LeaffishPool</h1>
+                <p class="brand-sub">${zh ? '经典胡桃木私人球房 · 6-DOF 仿真台球' : 'Classic Walnut Lounge · 6-DOF Billiards'}</p>
+              </div>
+              <button class="lang-toggle" id="m-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
+            </div>
+
+            <div class="menu-grid">
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '玩法模式' : 'Game Mode'}</label>
+                <div class="seg-row" data-field="mode">
+                  <button class="seg-btn ${draft.mode === 'chinese8' ? 'active' : ''}" data-val="chinese8">${zh ? '中式八球' : 'Chinese 8-Ball'}</button>
+                  <button class="seg-btn ${draft.mode === 'nineBall' ? 'active' : ''}" data-val="nineBall">${zh ? '美式 9 球' : '9-Ball'}</button>
+                  <button class="seg-btn ${draft.mode === 'snooker' ? 'active' : ''}" data-val="snooker">${zh ? '斯诺克' : 'Snooker'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '对战方式' : 'Match Type'}</label>
+                <div class="seg-row" data-field="opponentType">
+                  <button class="seg-btn ${draft.opponentType === 'ai' ? 'active' : ''}" data-val="ai">${zh ? '单人 AI 对战' : 'vs AI'}</button>
+                  <button class="seg-btn ${draft.opponentType === 'local_2p' ? 'active' : ''}" data-val="local_2p">${zh ? '本地双人同屏' : 'Local 2P'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section ${draft.opponentType !== 'ai' ? 'dimmed' : ''}">
+                <label class="sec-label">${zh ? 'AI 难度分级' : 'AI Tier'}</label>
+                <div class="seg-row" data-field="aiDifficulty">
+                  <button class="seg-btn ${draft.aiDifficulty === 'novice' ? 'active' : ''}" data-val="novice">${zh ? '新手' : 'Novice'}</button>
+                  <button class="seg-btn ${draft.aiDifficulty === 'club' ? 'active' : ''}" data-val="club">${zh ? '俱乐部' : 'Club'}</button>
+                  <button class="seg-btn ${draft.aiDifficulty === 'pro' ? 'active' : ''}" data-val="pro">${zh ? '职业' : 'Pro'}</button>
+                  <button class="seg-btn ${draft.aiDifficulty === 'master' ? 'active' : ''}" data-val="master">${zh ? '大师' : 'Master'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '击球操控方式 (M 键随时切换)' : 'Stroke Mode (Key M)'}</label>
+                <div class="seg-row" data-field="strokeMode">
+                  <button class="seg-btn ${draft.strokeMode === 'vp4_stroke' ? 'active' : ''}" data-val="vp4_stroke">${zh ? 'VP4 推拉出杆' : 'VP4 Push-Pull'}</button>
+                  <button class="seg-btn ${draft.strokeMode === 'charge_bar' ? 'active' : ''}" data-val="charge_bar">${zh ? '蓄力条击球 (触控板友好)' : 'Power Charge Bar'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '台尼配色' : 'Cloth Theme'}</label>
+                <div class="swatch-row" data-field="feltTheme">
+                  <button class="swatch-btn ${draft.feltTheme === 'tournament_green' ? 'active' : ''}" data-val="tournament_green" style="background:#195f3c" title="${zh ? '赛级绿' : 'Tournament Green'}"></button>
+                  <button class="swatch-btn ${draft.feltTheme === 'championship_blue' ? 'active' : ''}" data-val="championship_blue" style="background:#185485" title="${zh ? '锦标蓝' : 'Championship Blue'}"></button>
+                  <button class="swatch-btn ${draft.feltTheme === 'snooker_emerald' ? 'active' : ''}" data-val="snooker_emerald" style="background:#136b38" title="${zh ? '斯诺克祖母绿' : 'Snooker Emerald'}"></button>
+                  <button class="swatch-btn ${draft.feltTheme === 'burgundy' ? 'active' : ''}" data-val="burgundy" style="background:#6f1d2a" title="${zh ? '典雅酒红' : 'Burgundy'}"></button>
+                </div>
+              </div>
+
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '瞄准辅助 (T 键切换)' : 'Aim Tracking (Key T)'}</label>
+                <div class="seg-row" data-field="aimAssist">
+                  <button class="seg-btn ${draft.aimAssist === 'full' ? 'active' : ''}" data-val="full">${zh ? '完整轨迹' : 'Full'}</button>
+                  <button class="seg-btn ${draft.aimAssist === 'ghost' ? 'active' : ''}" data-val="ghost">${zh ? '假想球' : 'Ghost'}</button>
+                  <button class="seg-btn ${draft.aimAssist === 'off' ? 'active' : ''}" data-val="off">${zh ? '关闭' : 'Off'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section inline-row">
+                <label class="sec-label">${zh ? '灵敏度' : 'Sensitivity'}: <span id="m-sens-v">${draft.sensitivity.toFixed(2)}x</span></label>
+                <input type="range" id="m-sens" min="0.15" max="2.4" step="0.05" value="${draft.sensitivity}" />
+              </div>
+
+              <div class="menu-section inline-row">
+                <label class="sec-label">${zh ? '物理音效' : 'Audio'}</label>
+                <button class="seg-btn ${draft.soundEnabled ? 'active' : ''}" id="m-sound">${draft.soundEnabled ? (zh ? '已开启' : 'On') : (zh ? '已静音' : 'Muted')}</button>
+              </div>
+            </div>
+
+            <div class="stats-strip">
+              <span>${zh ? '总局数' : 'Frames'}: <b>${stats.framesPlayed}</b></span>
+              <span>${zh ? '胜局' : 'Wins'}: <b>${stats.framesWon}</b></span>
+              <span>${zh ? '斯诺克单杆最高' : 'High Break'}: <b>${stats.highestSnookerBreak}</b></span>
+              <span>${zh ? '累计进球' : 'Pots'}: <b>${stats.potsTotal}</b></span>
+            </div>
+
+            <div class="modal-footer">
+              ${canResume ? `<button class="btn-secondary" id="m-resume">${zh ? '继续当前对局' : 'Resume Match'}</button>` : ''}
+              <button class="btn-primary" id="m-start">${zh ? '开始新对局' : 'Start New Frame'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      this.root.querySelector('#m-lang')?.addEventListener('click', () => {
+        draft.language = draft.language === 'zh' ? 'en' : 'zh';
+        render();
+      });
+
+      this.root.querySelectorAll<HTMLElement>('[data-field]').forEach((group) => {
+        const field = group.dataset.field as keyof GameSettings;
+        group.querySelectorAll<HTMLButtonElement>('button[data-val]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const val = btn.dataset.val!;
+            if (field === 'mode') draft.mode = val as GameMode;
+            else if (field === 'opponentType') draft.opponentType = val as OpponentType;
+            else if (field === 'aiDifficulty') draft.aiDifficulty = val as AIDifficulty;
+            else if (field === 'strokeMode') draft.strokeMode = val as StrokeMode;
+            else if (field === 'feltTheme') draft.feltTheme = val as FeltTheme;
+            else if (field === 'aimAssist') draft.aimAssist = val as AimAssistLevel;
+            render();
+          });
+        });
+      });
+
+      const sensInput = this.root.querySelector<HTMLInputElement>('#m-sens');
+      const sensVal = this.root.querySelector<HTMLElement>('#m-sens-v');
+      sensInput?.addEventListener('input', () => {
+        draft.sensitivity = Number(sensInput.value);
+        if (sensVal) sensVal.textContent = `${draft.sensitivity.toFixed(1)}x`;
+      });
+
+      this.root.querySelector('#m-sound')?.addEventListener('click', () => {
+        draft.soundEnabled = !draft.soundEnabled;
+        render();
+      });
+
+      this.root.querySelector('#m-resume')?.addEventListener('click', () => {
+        const modeChanged = draft.mode !== settings.mode || draft.opponentType !== settings.opponentType;
+        this.hide();
+        this.cb.onApplySettings(draft, modeChanged);
+        if (!modeChanged) this.cb.onResume();
+      });
+
+      this.root.querySelector('#m-start')?.addEventListener('click', () => {
+        this.hide();
+        this.cb.onApplySettings(draft, true);
+      });
+    };
+
+    void isZh;
+    render();
+  }
+
+  public showDecision(decision: PendingDecision, language: Language): void {
+    const zh = language === 'zh';
+    this.root.classList.add('visible');
+    this.root.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card decision-card">
+          <h2 class="dec-title">${zh ? decision.titleZh : decision.titleEn}</h2>
+          <p class="dec-detail">${zh ? decision.detailZh : decision.detailEn}</p>
+          <div class="dec-choices">
+            ${decision.choices
+              .map(
+                (c) => `
+              <button class="dec-btn" data-choice="${c.id}">
+                <span class="dec-btn-title">${zh ? c.labelZh : c.labelEn}</span>
+                ${
+                  (zh ? c.descriptionZh : c.descriptionEn)
+                    ? `<span class="dec-btn-sub">${zh ? c.descriptionZh : c.descriptionEn}</span>`
+                    : ''
+                }
+              </button>`
+              )
+              .join('')}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.root.querySelectorAll<HTMLButtonElement>('.dec-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.choice!;
+        this.hide();
+        this.cb.onSelectDecision(id);
+      });
+    });
+  }
+
+  public showFrameOver(params: {
+    winnerLabel: string;
+    reason: string;
+    scoreLine: string;
+    language: Language;
+  }): void {
+    const zh = params.language === 'zh';
+    this.root.classList.add('visible');
+    this.root.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card decision-card">
+          <div class="win-crown">★</div>
+          <h2 class="dec-title">${params.winnerLabel}</h2>
+          <p class="dec-detail">${params.reason}</p>
+          <div class="win-score">${params.scoreLine}</div>
+          <div class="modal-footer">
+            <button class="btn-primary" id="f-next">${zh ? '再来一局' : 'Next Frame'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.root.querySelector('#f-next')?.addEventListener('click', () => {
+      this.hide();
+      this.cb.onNextFrame();
+    });
+  }
+}

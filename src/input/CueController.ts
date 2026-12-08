@@ -1,0 +1,714 @@
+import type { StrokeMode } from '../types/game';
+
+interface NativeBridgeHost {
+  postMessage(message: { type: 'lockPointer' | 'unlockPointer' }): void;
+}
+
+declare global {
+  interface Window {
+    __vpNativeMouseDelta?: (dx: number, dy: number, buttons: number) => void;
+    __vpNativePointerUnlocked?: () => void;
+    __vpNativeZoomDelta?: (delta: number) => void;
+    webkit?: {
+      messageHandlers?: {
+        vpHost?: NativeBridgeHost;
+      };
+    };
+  }
+}
+
+export const MIN_POWER_LIMIT = 0.12;
+export const DEFAULT_NORMAL_POWER = 0.52;
+export const DEFAULT_BREAK_POWER = 0.88;
+
+/**
+ * Realistic non-linear billiards power curve (0..1 -> m/s):
+ * 0.25 -> 0.89 m/s (soft safety), 0.50 -> 2.56 m/s (normal pot),
+ * 0.70 -> 4.57 m/s (firm draw/position), 0.90 -> 7.12 m/s, 1.00 -> 8.60 m/s (full break).
+ */
+export function powerNormToSpeed(powerNorm: number): number {
+  const p = Math.max(0.05, Math.min(1, powerNorm));
+  return 0.25 + 8.35 * Math.pow(p, 1.85);
+}
+
+export function speedToPowerNorm(speed: number): number {
+  const ratio = Math.max(0, Math.min(1, (speed - 0.25) / 8.35));
+  return Math.pow(ratio, 1 / 1.85);
+}
+
+export const MAX_BACKSWING_METERS = 0.36;
+
+/**
+ * Biomechanical VP4 push-pull stroke coupling both backswing distance (meters)
+ * and measured forward contact velocity (m/s), with powerLimit acting strictly as a ceiling cap
+ * so hand muscle memory stays 100% consistent regardless of cap setting.
+ */
+export function computeVP4StrokeSpeed(
+  backswingMeters: number,
+  forwardVelMps: number,
+  powerLimit: number
+): number {
+  if (backswingMeters < 0.012 || forwardVelMps < 0.08) {
+    return 0;
+  }
+  const velTerm = forwardVelMps * 2.15;
+  const distFactor = 0.35 + 0.65 * Math.pow(Math.min(1, backswingMeters / 0.28), 0.72);
+  const rawSpeed = velTerm * distFactor;
+  if (rawSpeed < 0.22) return 0;
+  const capSpeed = powerNormToSpeed(powerLimit);
+  return Math.min(capSpeed, Math.min(9.2, rawSpeed));
+}
+
+export interface CueControlState {
+  yaw: number;
+  elevationDeg: number;
+  /** Actual physical elevation after enforcing table rail & obstructing ball clearance */
+  effectiveElevationDeg: number;
+  elevationBlockedBy: 'none' | 'bed' | 'rail' | 'ball';
+  tipX: number;
+  tipY: number;
+  pullbackMeters: number;
+  /** Adjustable target / maximum power level (0.12..1.0) */
+  powerLimit: number;
+  chargeRatio: number; // 0..1 when charging or stroking
+  isStroking: boolean;
+  isCharging: boolean;
+  pointerLocked: boolean;
+}
+
+export interface CueControllerCallbacks {
+  canInteract: () => boolean;
+  canLookAround: () => boolean;
+  canZoom: () => boolean;
+  isBallInHand: () => boolean;
+  getStrokeMode: () => StrokeMode;
+  getSensitivity: () => number;
+  onUnlockAudio: () => void;
+  onAimPitchDelta: (deltaDeg: number) => void;
+  onWalkOrbitDelta: (deltaYaw: number, deltaPitchDeg: number) => void;
+  onFreeLookDelta: (deltaYaw: number, deltaPitchDeg: number) => void;
+  onZoomDelta: (delta: number) => void;
+  onCameraShortcut: (key: 'v' | 'o' | 'c') => void;
+  onToggleAimAssist: () => void;
+  onToggleStrokeMode: () => void;
+  onToggleMenu: () => void;
+  onNominateSnookerColor: (colorNumber: number) => void;
+  onStrike: (speed: number, yaw: number, elevationDeg: number, tipX: number, tipY: number) => void;
+  onBallInHandMove: (ndcX: number, ndcY: number) => void;
+  onBallInHandConfirm: () => void;
+  onCanvasClick: (ndcX: number, ndcY: number) => void;
+}
+
+export class CueController {
+  public readonly state: CueControlState = {
+    yaw: 0,
+    elevationDeg: 3.5,
+    effectiveElevationDeg: 3.5,
+    elevationBlockedBy: 'none',
+    tipX: 0,
+    tipY: 0,
+    pullbackMeters: 0,
+    powerLimit: DEFAULT_NORMAL_POWER,
+    chargeRatio: 0,
+    isStroking: false,
+    isCharging: false,
+    pointerLocked: false,
+  };
+  private readonly canvas: HTMLCanvasElement;
+  private readonly cb: CueControllerCallbacks;
+
+  private keys = new Set<string>();
+  private rightMouseDown = false;
+  private leftMouseDown = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  // VP4 push-pull stroke tracking (1:1 physical cue displacement + 55ms sliding velocity window)
+  private strokePosMeters = 0;
+  private swingPeakBackMeters = 0;
+  private strokeWasMovingForward = false;
+  private strokeSamples: Array<{ t: number; pos: number }> = [];
+  // Suppresses residual follow-through mouse movement from jerking the camera right after a strike
+  private postStrikeLookLockUntilMs = 0;
+  private strokeFollowThroughHeld = false;
+
+  // Charge bar sweep
+  private chargeDir = 1;
+
+  constructor(canvas: HTMLCanvasElement, callbacks: CueControllerCallbacks) {
+    this.canvas = canvas;
+    this.cb = callbacks;
+    this.bindEvents();
+  }
+
+  public isNativeMacHost(): boolean {
+    return Boolean(window.webkit?.messageHandlers?.vpHost);
+  }
+
+  public requestLock(): void {
+    if (!this.cb.canInteract() || this.cb.isBallInHand()) return;
+    if (this.isNativeMacHost()) {
+      window.webkit?.messageHandlers?.vpHost?.postMessage({ type: 'lockPointer' });
+      this.state.pointerLocked = true;
+    } else if (document.pointerLockElement !== this.canvas && this.canvas.requestPointerLock) {
+      try {
+        void this.canvas.requestPointerLock();
+      } catch {
+        // Fallback drag mode stays active if browser denies pointer lock
+      }
+    }
+  }
+
+  public releaseLock(): void {
+    this.cancelStroke();
+    if (this.isNativeMacHost()) {
+      if (this.state.pointerLocked) {
+        window.webkit?.messageHandlers?.vpHost?.postMessage({ type: 'unlockPointer' });
+      }
+      this.state.pointerLocked = false;
+    } else if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
+    this.state.pointerLocked = false;
+  }
+
+  public resetSpinAndElevation(): void {
+    this.state.tipX = 0;
+    this.state.tipY = 0;
+    this.state.elevationDeg = 3.5;
+  }
+
+  public setSpin(tipX: number, tipY: number): void {
+    const mag = Math.hypot(tipX, tipY);
+    if (mag > 0.85) {
+      const s = 0.85 / mag;
+      this.state.tipX = tipX * s;
+      this.state.tipY = tipY * s;
+    } else {
+      this.state.tipX = tipX;
+      this.state.tipY = tipY;
+    }
+  }
+
+  public setElevation(deg: number): void {
+    this.state.elevationDeg = Math.max(2, Math.min(78, deg));
+  }
+
+  public setPowerLimit(power: number): void {
+    this.state.powerLimit = Math.max(MIN_POWER_LIMIT, Math.min(1, power));
+  }
+
+  public adjustPowerLimit(delta: number): void {
+    this.setPowerLimit(Math.round((this.state.powerLimit + delta) * 100) / 100);
+  }
+
+  public cancelStroke(): void {
+    this.state.isStroking = false;
+    this.state.isCharging = false;
+    this.state.pullbackMeters = 0;
+    this.state.chargeRatio = 0;
+    this.strokePosMeters = 0;
+    this.swingPeakBackMeters = 0;
+    this.strokeWasMovingForward = false;
+    this.strokeSamples.length = 0;
+  }
+  public triggerChargeShot(powerNorm?: number): void {
+    const p = powerNorm ?? this.state.powerLimit;
+    const speed = powerNormToSpeed(p);
+    this.cancelStroke();
+    this.postStrikeLookLockUntilMs = performance.now() + 280;
+    this.cb.onStrike(
+      speed,
+      this.state.yaw,
+      this.state.elevationDeg,
+      this.state.tipX,
+      this.state.tipY
+    );
+  }
+  public updateCameraZoomKeys(dt: number): void {
+    if (!this.cb.canZoom()) return;
+    const zoomRate = 3.2;
+    if (this.keys.has('KeyZ') || this.keys.has('PageUp')) {
+      this.cb.onZoomDelta(-zoomRate * dt);
+    }
+    if (this.keys.has('KeyX') || this.keys.has('PageDown')) {
+      this.cb.onZoomDelta(zoomRate * dt);
+    }
+  }
+
+  public update(dt: number): void {
+    if (!this.cb.canInteract()) return;
+
+    // Keyboard fine aiming & camera pitch fallback (ultra-smooth normal + microscopic Shift micro-aim)
+    const sens = this.cb.getSensitivity();
+    const isFine = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const yawRate = (isFine ? 0.012 : 0.18) * sens;
+    if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) {
+      this.state.yaw -= yawRate * dt;
+    }
+    if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) {
+      this.state.yaw += yawRate * dt;
+    }
+    if (this.keys.has('ArrowUp')) {
+      this.cb.onAimPitchDelta((isFine ? 6 : 22) * dt);
+    }
+    if (this.keys.has('ArrowDown')) {
+      this.cb.onAimPitchDelta(-(isFine ? 6 : 22) * dt);
+    }
+    if (this.state.isCharging) {
+      const cap = this.state.powerLimit;
+      const chargeSpeed = Math.max(0.45, cap * 0.88);
+      this.state.chargeRatio += this.chargeDir * chargeSpeed * dt;
+      if (this.state.chargeRatio >= cap) {
+        this.state.chargeRatio = cap;
+        this.chargeDir = -1;
+      } else if (this.state.chargeRatio <= 0.04) {
+        this.state.chargeRatio = 0.04;
+        this.chargeDir = 1;
+      }
+      this.state.pullbackMeters = this.state.chargeRatio * 0.32;
+    }
+  }
+
+  private handleRawDelta(dx: number, dy: number): void {
+    if (this.cb.isBallInHand()) return;
+
+    const sens = this.cb.getSensitivity();
+
+    // After striking (SIMULATING) or during AI turn: allow free first-person head look
+    // AFTER the stroke follow-through button is released and grace window passes
+    if (!this.cb.canInteract()) {
+      if (!this.cb.canLookAround()) return;
+      if (this.strokeFollowThroughHeld || performance.now() < this.postStrikeLookLockUntilMs) {
+        return;
+      }
+      if (this.rightMouseDown) {
+        this.cb.onWalkOrbitDelta(dx * 0.0045 * sens, dy * 0.16 * sens);
+      } else {
+        this.cb.onFreeLookDelta(dx * 0.0032 * sens, dy * 0.14 * sens);
+      }
+      return;
+    }
+
+    const now = performance.now();
+
+    // 1. Spin adjustment (hold E + drag) — aim & camera stay locked
+    if (this.keys.has('KeyE')) {
+      this.setSpin(this.state.tipX + dx * 0.0042 * sens, this.state.tipY - dy * 0.0042 * sens);
+      return;
+    }
+
+    // 2. Cue elevation adjustment (hold B + vertical drag) — aim & camera stay locked
+    if (this.keys.has('KeyB')) {
+      this.setElevation(this.state.elevationDeg - dy * 0.18 * sens);
+      return;
+    }
+
+    // 3. Power Charge Mode active — lock aim & camera completely so hand tremor never shifts aim!
+    if (this.state.isCharging) {
+      return;
+    }
+
+    // 4. VP4 Push-Pull Stroke active — true 1:1 cue displacement + sliding-window forward velocity!
+    if (this.state.isStroking && this.cb.getStrokeMode() === 'vp4_stroke') {
+      const prevPos = this.strokePosMeters;
+      // Map mouse/trackpad vertical displacement directly to physical cue pullback meters (~87px = 10cm)
+      const metersPerPx = 0.00115 * (0.78 + sens * 0.22);
+      const deltaMeters = dy * metersPerPx;
+      this.strokePosMeters = Math.max(-0.025, Math.min(MAX_BACKSWING_METERS, this.strokePosMeters + deltaMeters));
+
+      // Support natural practice feathering: starting a fresh pullback resets THIS swing's backswing distance
+      if (deltaMeters > 0.0004) {
+        if (this.strokeWasMovingForward) {
+          this.swingPeakBackMeters = this.strokePosMeters;
+          this.strokeWasMovingForward = false;
+        } else if (this.strokePosMeters > this.swingPeakBackMeters) {
+          this.swingPeakBackMeters = this.strokePosMeters;
+        }
+      } else if (deltaMeters < -0.0004) {
+        this.strokeWasMovingForward = true;
+      }
+
+      // Maintain 65ms sliding sample history for noise-free velocity integration across OS event jitter
+      this.strokeSamples.push({ t: now, pos: this.strokePosMeters });
+      const cutoff = now - 68;
+      while (this.strokeSamples.length > 2 && this.strokeSamples[0].t < cutoff) {
+        this.strokeSamples.shift();
+      }
+
+      this.state.pullbackMeters = Math.max(0, this.strokePosMeters);
+      // Live power meter smoothly shows current backswing readiness
+      const backNorm = Math.min(1, this.strokePosMeters / MAX_BACKSWING_METERS);
+      this.state.chargeRatio = Math.min(this.state.powerLimit, backNorm);
+
+      // Contact trigger when cue tip crosses zero forward into the cue ball
+      if (prevPos > 0 && this.strokePosMeters <= 0) {
+        // Measure true forward velocity over both ~50ms main stroke window and ~16ms final snap window
+        let velMain = 0;
+        let velSnap = 0;
+        const oldest = this.strokeSamples[0];
+        if (oldest && now - oldest.t >= 6) {
+          velMain = Math.max(0, (oldest.pos - this.strokePosMeters) / ((now - oldest.t) / 1000));
+        }
+        for (let i = this.strokeSamples.length - 2; i >= 0; i--) {
+          const s = this.strokeSamples[i];
+          const dtMs = now - s.t;
+          if (dtMs >= 16) {
+            velSnap = Math.max(0, (s.pos - this.strokePosMeters) / (dtMs / 1000));
+            break;
+          }
+        }
+        const forwardVelMps = Math.max(velMain, velSnap * 0.92);
+        const strikeSpeed = computeVP4StrokeSpeed(
+          this.swingPeakBackMeters,
+          forwardVelMps,
+          this.state.powerLimit
+        );
+
+        if (strikeSpeed > 0) {
+          this.state.chargeRatio = speedToPowerNorm(strikeSpeed);
+          this.cancelStroke();
+          this.postStrikeLookLockUntilMs = now + 280;
+          this.strokeFollowThroughHeld = this.leftMouseDown || this.keys.has('KeyS');
+          this.cb.onStrike(
+            strikeSpeed,
+            this.state.yaw,
+            this.state.elevationDeg,
+            this.state.tipX,
+            this.state.tipY
+          );
+        } else {
+          // Gentle slow return cancels cleanly so you can re-address or feather again
+          this.strokePosMeters = 0;
+          this.swingPeakBackMeters = 0;
+          this.strokeWasMovingForward = false;
+          this.strokeSamples.length = 0;
+          this.state.pullbackMeters = 0;
+          this.state.chargeRatio = 0;
+        }
+      }
+      return;
+    }
+
+    // 5. Free walk-around orbit (Right-drag)
+    if (this.rightMouseDown) {
+      this.cb.onWalkOrbitDelta(dx * 0.0045 * sens, dy * 0.16 * sens);
+      return;
+    }
+
+    // 6. Standard aiming: ultra-fine slow-move precision (0.009 deg/px normal, 0.0007 deg/px with Shift)
+    // ramping smoothly only on deliberate fast mouse sweeps so thin cut shots line up effortlessly.
+    let speedMult = 1.0;
+    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) {
+      speedMult = 0.08;
+    } else if (this.keys.has('AltLeft') || this.keys.has('AltRight')) {
+      speedMult = 3.2;
+    }
+
+    const absDx = Math.abs(dx);
+    const adaptiveGain = 0.00016 * (1 + Math.min(5.5, Math.pow(absDx / 9.0, 1.35)));
+    this.state.yaw += dx * adaptiveGain * sens * speedMult;
+    this.cb.onAimPitchDelta(dy * 0.042 * sens * Math.min(1.2, speedMult));
+  }
+
+  private beginStrokeOrCharge(): void {
+    if (!this.cb.canInteract() || this.cb.isBallInHand()) return;
+    const mode = this.cb.getStrokeMode();
+    if (mode === 'vp4_stroke') {
+      this.state.isStroking = true;
+      this.strokePosMeters = 0;
+      this.swingPeakBackMeters = 0;
+      this.strokeWasMovingForward = false;
+      this.strokeSamples = [{ t: performance.now(), pos: 0 }];
+    } else {
+      this.state.isCharging = true;
+      this.state.chargeRatio = 0.06;
+      this.chargeDir = 1;
+    }
+  }
+
+  private endStrokeOrCharge(): void {
+    if (this.state.isCharging) {
+      const power = this.state.chargeRatio;
+      this.triggerChargeShot(power);
+      return;
+    }
+    if (this.state.isStroking) {
+      this.cancelStroke();
+    }
+  }
+
+  private clientToNdc(clientX: number, clientY: number): { ndcX: number; ndcY: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+    return { ndcX, ndcY };
+  }
+
+  private bindEvents(): void {
+    // Native macOS Swift bridge hook
+    window.__vpNativeMouseDelta = (dx: number, dy: number, _buttons: number) => {
+      this.handleRawDelta(dx, dy);
+    };
+    window.__vpNativePointerUnlocked = () => {
+      this.state.pointerLocked = false;
+      this.cancelStroke();
+    };
+
+    document.addEventListener('pointerlockchange', () => {
+      if (!this.isNativeMacHost()) {
+        this.state.pointerLocked = document.pointerLockElement === this.canvas;
+        if (!this.state.pointerLocked) {
+          this.cancelStroke();
+        }
+      }
+    });
+
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    this.canvas.addEventListener('mousedown', (e) => {
+      this.cb.onUnlockAudio();
+
+      if (!this.cb.canInteract()) {
+        // Allow clicking/dragging to look around freely after strike or during AI turn
+        if (!this.cb.canLookAround()) return;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        if (e.button === 2) {
+          this.rightMouseDown = true;
+          this.cb.onCameraShortcut('v');
+        } else if (e.button === 0) {
+          this.leftMouseDown = true;
+        }
+        return;
+      }
+
+      const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
+
+      if (this.cb.isBallInHand()) {
+        if (e.button === 0) {
+          this.cb.onBallInHandMove(ndcX, ndcY);
+          this.cb.onBallInHandConfirm();
+        }
+        return;
+      }
+
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+
+      if (e.button === 2) {
+        this.rightMouseDown = true;
+        this.cb.onCameraShortcut('v');
+        return;
+      }
+
+      if (e.button === 0) {
+        this.cb.onCanvasClick(ndcX, ndcY);
+        // First click when unlocked acquires pointer lock cleanly for aiming without triggering an accidental shot
+        if (!this.state.pointerLocked && this.isNativeMacHost()) {
+          this.requestLock();
+          return;
+        }
+        this.leftMouseDown = true;
+        if (!this.state.pointerLocked) {
+          this.requestLock();
+        }
+        this.beginStrokeOrCharge();
+      }
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 2) {
+        this.rightMouseDown = false;
+      }
+      if (e.button === 0) {
+        this.strokeFollowThroughHeld = false;
+        if (this.leftMouseDown) {
+          this.leftMouseDown = false;
+          this.endStrokeOrCharge();
+        }
+      }
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (this.cb.isBallInHand()) {
+        const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
+        this.cb.onBallInHandMove(ndcX, ndcY);
+        return;
+      }
+
+      if (!this.cb.canInteract() && !this.cb.canLookAround()) return;
+
+      // In native macOS host when locked, deltas come via __vpNativeMouseDelta
+      if (this.isNativeMacHost() && this.state.pointerLocked) {
+        return;
+      }
+
+      if (this.state.pointerLocked) {
+        this.handleRawDelta(e.movementX, e.movementY);
+      } else if (this.leftMouseDown || this.rightMouseDown || this.keys.has('KeyS') || this.keys.has('KeyE') || this.keys.has('KeyB')) {
+        const dx = e.clientX - this.lastPointerX;
+        const dy = e.clientY - this.lastPointerY;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+        this.handleRawDelta(dx, dy);
+      } else {
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+      }
+    });
+
+    // Native macOS scrollWheel & trackpad pinch-to-zoom bridge
+    window.__vpNativeZoomDelta = (delta: number) => {
+      if (!this.cb.canZoom()) return;
+      this.cb.onZoomDelta(delta);
+    };
+
+    // Smooth mouse wheel & trackpad two-finger scroll / pinch zoom
+    window.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.cb.canZoom()) return;
+        e.preventDefault();
+        // Trackpad pinch sets ctrlKey=true with smaller deltaY; amplify smoothly
+        const scale = e.ctrlKey ? 0.032 : e.deltaMode === 1 ? 0.42 : 0.011;
+        const delta = Math.max(-2.2, Math.min(2.2, e.deltaY * scale));
+        if (Math.abs(delta) > 0.001) {
+          this.cb.onZoomDelta(delta);
+        }
+      },
+      { passive: false }
+    );
+
+    const GAME_KEYS: Record<string, true> = {
+      Space: true,
+      KeyT: true,
+      KeyM: true,
+      KeyV: true,
+      KeyO: true,
+      KeyC: true,
+      KeyR: true,
+      KeyS: true,
+      KeyE: true,
+      KeyB: true,
+      KeyQ: true,
+      KeyW: true,
+      KeyA: true,
+      KeyD: true,
+      KeyZ: true,
+      KeyX: true,
+      Minus: true,
+      Equal: true,
+      BracketLeft: true,
+      BracketRight: true,
+      Comma: true,
+      Period: true,
+      PageUp: true,
+      PageDown: true,
+      ArrowLeft: true,
+      ArrowRight: true,
+      ArrowUp: true,
+      ArrowDown: true,
+      Digit1: true,
+      Digit2: true,
+      Digit3: true,
+      Digit4: true,
+      Digit5: true,
+      Digit6: true,
+    };
+    window.addEventListener('keydown', (e) => {
+      this.cb.onUnlockAudio();
+      // Prevent browser/WKWebView default handling on all game keys (eliminates macOS NSBeep on hold/repeat!)
+      if (!e.metaKey && !e.ctrlKey && GAME_KEYS[e.code]) {
+        e.preventDefault();
+      }
+      if (
+        e.repeat &&
+        e.code !== 'ArrowLeft' &&
+        e.code !== 'ArrowRight' &&
+        e.code !== 'ArrowUp' &&
+        e.code !== 'ArrowDown' &&
+        e.code !== 'Comma' &&
+        e.code !== 'Period' &&
+        e.code !== 'KeyZ' &&
+        e.code !== 'KeyX'
+      ) {
+        return;
+      }
+      this.keys.add(e.code);
+
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        this.releaseLock();
+        this.cb.onToggleMenu();
+        return;
+      }
+
+      // Camera view shortcuts (V/O/C) work even while watching balls roll or AI shooting
+      if (this.cb.canLookAround()) {
+        if (e.code === 'KeyV') {
+          this.cb.onCameraShortcut('v');
+          return;
+        } else if (e.code === 'KeyO') {
+          this.cb.onCameraShortcut('o');
+          return;
+        } else if (e.code === 'KeyC') {
+          this.cb.onCameraShortcut('c');
+          return;
+        }
+      }
+
+      if (!this.cb.canInteract()) return;
+
+      if (e.code === 'KeyT') {
+        this.cb.onToggleAimAssist();
+      } else if (e.code === 'KeyM') {
+        this.cancelStroke();
+        this.cb.onToggleStrokeMode();
+      } else if (e.code === 'KeyR') {
+        this.resetSpinAndElevation();
+      } else if (e.code === 'Comma' || e.code === 'Period') {
+        // Dedicated surgical single-step yaw nudge (, = left, . = right; Shift = 0.0011 deg!)
+        const step = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.00002 : 0.0001;
+        this.state.yaw += e.code === 'Period' ? step : -step;
+      } else if (e.code === 'BracketLeft' || e.code === 'Minus' || e.code === 'KeyQ') {
+        this.adjustPowerLimit(-0.05);
+      } else if (e.code === 'BracketRight' || e.code === 'Equal' || e.code === 'KeyW') {
+        this.adjustPowerLimit(0.05);
+      } else if (e.code === 'KeyS') {
+        if (this.cb.getStrokeMode() === 'vp4_stroke') {
+          this.beginStrokeOrCharge();
+        }
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        if (this.cb.isBallInHand()) {
+          this.cb.onBallInHandConfirm();
+        } else if (this.cb.getStrokeMode() === 'charge_bar') {
+          this.beginStrokeOrCharge();
+        }
+      } else if (e.code >= 'Digit1' && e.code <= 'Digit6') {
+        // Keys 1-6 nominate Snooker colors Yellow(2)..Black(7)
+        const digit = Number(e.code.replace('Digit', ''));
+        this.cb.onNominateSnookerColor(digit + 1);
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      if (e.code === 'KeyS') {
+        this.strokeFollowThroughHeld = false;
+        if (this.state.isStroking) {
+          this.cancelStroke();
+        }
+      } else if (e.code === 'Space' && this.state.isCharging) {
+        this.endStrokeOrCharge();
+      }
+    });
+
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.leftMouseDown = false;
+      this.rightMouseDown = false;
+      this.releaseLock();
+    });
+  }
+}

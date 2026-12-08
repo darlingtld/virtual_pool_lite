@@ -1,0 +1,204 @@
+import * as THREE from 'three';
+import type { BallState, CameraMode, TableSpec } from '../types/game';
+
+export class CameraRig {
+  public mode: CameraMode = 'aim';
+  public aimPitchDeg = 16; // 6..65 deg
+  public aimDistance = 1.08;
+
+  public walkYaw = -Math.PI * 0.5;
+  public walkPitchDeg = 34;
+  public walkDistance = 2.65;
+
+  public overheadZoom = 1.0; // 0.42..1.38
+  public followZoom = 1.0; // 0.55..1.65
+
+  private readonly currentPos = new THREE.Vector3(-2.1, 0.72, 0);
+  private readonly currentTarget = new THREE.Vector3(0.4, 0.03, 0);
+  private readonly desiredPos = new THREE.Vector3();
+  private readonly desiredTarget = new THREE.Vector3();
+
+  private followAnchorPos = new THREE.Vector3(-2.0, 0.72, 0);
+  private followBaseTarget = new THREE.Vector3(0.4, 0.03, 0);
+  private followLookYaw = 0;
+  private followLookPitchDeg = -14;
+  private followUserLooked = false;
+
+  private initFollowFromCurrent(): void {
+    this.followAnchorPos.copy(this.currentPos);
+    this.followBaseTarget.copy(this.currentTarget);
+    this.followZoom = 1.0;
+    this.followUserLooked = false;
+    const dx = this.currentTarget.x - this.currentPos.x;
+    const dy = this.currentTarget.y - this.currentPos.y;
+    const dz = this.currentTarget.z - this.currentPos.z;
+    const dist = Math.max(0.01, Math.hypot(dx, dy, dz));
+    this.followLookYaw = Math.atan2(dz, dx);
+    this.followLookPitchDeg = (Math.asin(Math.max(-0.98, Math.min(0.98, dy / dist))) * 180) / Math.PI;
+  }
+
+  public setMode(mode: CameraMode, spec: TableSpec, _cueBall?: BallState, aimYaw: number = 0): void {
+    this.mode = mode;
+    if (mode === 'walk') {
+      this.walkYaw = aimYaw;
+      this.walkDistance = spec.mode === 'snooker' ? 3.55 : 2.6;
+      this.walkPitchDeg = 34;
+    } else if (mode === 'follow') {
+      this.initFollowFromCurrent();
+    }
+  }
+
+  /**
+   * Keep the player's exact current first-person viewpoint after striking the ball.
+   * If player was in overhead or walk view, stay in that exact view without switching.
+   */
+  public holdCurrentStanceAfterStrike(): void {
+    if (this.mode === 'aim') {
+      this.mode = 'follow';
+      this.initFollowFromCurrent();
+    }
+  }
+  public snapToAim(cueBall: BallState | undefined, aimYaw: number, spec: TableSpec): void {
+    this.mode = 'aim';
+    this.computeAimGoal(cueBall, aimYaw, spec, this.desiredPos, this.desiredTarget);
+    this.currentPos.copy(this.desiredPos);
+    this.currentTarget.copy(this.desiredTarget);
+  }
+
+  public adjustAimPitch(deltaDeg: number): void {
+    this.aimPitchDeg = Math.max(6, Math.min(65, this.aimPitchDeg + deltaDeg));
+  }
+
+  public adjustWalkOrbit(deltaYaw: number, deltaPitchDeg: number): void {
+    this.walkYaw += deltaYaw;
+    this.walkPitchDeg = Math.max(10, Math.min(78, this.walkPitchDeg + deltaPitchDeg));
+  }
+
+  public adjustFirstPersonLook(deltaYaw: number, deltaPitchDeg: number): void {
+    if (this.mode === 'walk') {
+      this.adjustWalkOrbit(deltaYaw, deltaPitchDeg);
+      return;
+    }
+    if (this.mode === 'follow') {
+      this.followUserLooked = true;
+      this.followLookYaw += deltaYaw;
+      this.followLookPitchDeg = Math.max(-72, Math.min(32, this.followLookPitchDeg - deltaPitchDeg));
+    }
+  }
+  public adjustZoom(delta: number, spec: TableSpec): void {
+    // delta < 0 zooms IN (closer), delta > 0 zooms OUT (farther)
+    if (this.mode === 'aim') {
+      const maxD = spec.mode === 'snooker' ? 3.5 : 3.0;
+      this.aimDistance = Math.max(0.42, Math.min(maxD, this.aimDistance + delta * 0.16));
+    } else if (this.mode === 'walk') {
+      const maxD = spec.mode === 'snooker' ? 4.8 : 4.2;
+      this.walkDistance = Math.max(0.55, Math.min(maxD, this.walkDistance + delta * 0.24));
+    } else if (this.mode === 'overhead') {
+      this.overheadZoom = Math.max(0.42, Math.min(1.38, this.overheadZoom + delta * 0.12));
+    } else {
+      this.followZoom = Math.max(0.55, Math.min(1.65, this.followZoom + delta * 0.14));
+    }
+  }
+  private computeAimGoal(
+    cueBall: BallState | undefined,
+    aimYaw: number,
+    spec: TableSpec,
+    outPos: THREE.Vector3,
+    outTarget: THREE.Vector3
+  ): void {
+    const cx = cueBall?.x ?? spec.headStringX;
+    const cy = cueBall?.y ?? spec.ballRadius;
+    const cz = cueBall?.z ?? 0;
+
+    const fx = Math.cos(aimYaw);
+    const fz = Math.sin(aimYaw);
+    const pitch = (this.aimPitchDeg * Math.PI) / 180;
+    const dist = this.aimDistance * (spec.mode === 'snooker' ? 1.12 : 1.0);
+
+    const horiz = Math.cos(pitch) * dist;
+    const vert = Math.sin(pitch) * dist;
+
+    // Clamp comfortably inside 9.8m x 7.8m room walls
+    const px = Math.max(-4.45, Math.min(4.45, cx - fx * horiz));
+    const pz = Math.max(-3.45, Math.min(3.45, cz - fz * horiz));
+    const py = Math.max(0.14, Math.min(2.35, cy + vert + 0.08));
+
+    outPos.set(px, py, pz);
+    outTarget.set(cx + fx * 0.42, cy + 0.012, cz + fz * 0.42);
+  }
+
+  public update(
+    dt: number,
+    camera: THREE.PerspectiveCamera,
+    spec: TableSpec,
+    cueBall: BallState | undefined,
+    aimYaw: number
+  ): void {
+    if (this.mode === 'aim') {
+      this.computeAimGoal(cueBall, aimYaw, spec, this.desiredPos, this.desiredTarget);
+    } else if (this.mode === 'walk') {
+      const pitch = (this.walkPitchDeg * Math.PI) / 180;
+      const horiz = Math.cos(pitch) * this.walkDistance;
+      const vert = Math.sin(pitch) * this.walkDistance;
+      this.desiredPos.set(
+        Math.max(-4.45, Math.min(4.45, -Math.cos(this.walkYaw) * horiz)),
+        Math.max(0.25, Math.min(2.45, vert + 0.12)),
+        Math.max(-3.45, Math.min(3.45, -Math.sin(this.walkYaw) * horiz))
+      );
+      this.desiredTarget.set(0, 0.02, 0);
+    } else if (this.mode === 'overhead') {
+      const baseH = spec.mode === 'snooker' ? 3.95 : 2.95;
+      const h = baseH * this.overheadZoom;
+      // When zooming in on overhead view, focus smoothly toward cue ball
+      const focusAmt = Math.max(0, Math.min(1, (1.0 - this.overheadZoom) / 0.58));
+      const fx = cueBall && cueBall.active ? cueBall.x * focusAmt * 0.75 : 0;
+      const fz = cueBall && cueBall.active ? cueBall.z * focusAmt * 0.75 : 0;
+      this.desiredPos.set(fx, h, fz + 0.02);
+      this.desiredTarget.set(fx, 0, fz);
+    } else {
+      // First-person stay-down stance: head stays planted at strike position;
+      // player can move mouse freely at any time to look around the table/room!
+      if (this.followUserLooked) {
+        const pitchRad = (this.followLookPitchDeg * Math.PI) / 180;
+        const cosP = Math.cos(pitchRad);
+        const lookDirX = Math.cos(this.followLookYaw) * cosP;
+        const lookDirY = Math.sin(pitchRad);
+        const lookDirZ = Math.sin(this.followLookYaw) * cosP;
+
+        const slide = (1.0 - this.followZoom) * 1.1;
+        const px = Math.max(-4.45, Math.min(4.45, this.followAnchorPos.x + lookDirX * slide));
+        const py = Math.max(0.14, Math.min(2.45, this.followAnchorPos.y + lookDirY * slide));
+        const pz = Math.max(-3.45, Math.min(3.45, this.followAnchorPos.z + lookDirZ * slide));
+        this.desiredPos.set(px, py, pz);
+        this.desiredTarget.set(px + lookDirX * 1.5, py + lookDirY * 1.5, pz + lookDirZ * 1.5);
+      } else {
+        const cueActive = Boolean(cueBall && cueBall.active && !cueBall.pocketed);
+        const gazeX = cueActive
+          ? this.followBaseTarget.x * 0.78 + cueBall!.x * 0.22
+          : this.followBaseTarget.x;
+        const gazeZ = cueActive
+          ? this.followBaseTarget.z * 0.78 + cueBall!.z * 0.22
+          : this.followBaseTarget.z;
+
+        const dx = this.followAnchorPos.x - this.followBaseTarget.x;
+        const dy = this.followAnchorPos.y - this.followBaseTarget.y;
+        const dz = this.followAnchorPos.z - this.followBaseTarget.z;
+        this.desiredPos.set(
+          Math.max(-4.45, Math.min(4.45, this.followBaseTarget.x + dx * this.followZoom)),
+          Math.max(0.14, Math.min(2.45, this.followBaseTarget.y + dy * this.followZoom)),
+          Math.max(-3.45, Math.min(3.45, this.followBaseTarget.z + dz * this.followZoom))
+        );
+        this.desiredTarget.set(gazeX, this.followBaseTarget.y, gazeZ);
+      }
+    }
+
+    // Critically damped exponential smoothing
+    const lambda = this.mode === 'aim' || this.followUserLooked ? 16 : 6.5;
+    const alpha = 1 - Math.exp(-lambda * Math.min(0.05, dt));
+    this.currentPos.lerp(this.desiredPos, alpha);
+    this.currentTarget.lerp(this.desiredTarget, alpha);
+
+    camera.position.copy(this.currentPos);
+    camera.lookAt(this.currentTarget);
+  }
+}
