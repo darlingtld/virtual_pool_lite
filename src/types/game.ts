@@ -12,6 +12,38 @@ export type FeltTheme =
   | 'snooker_emerald'
   | 'burgundy';
 
+export type VenueId =
+  | 'walnut_parlor'
+  | 'skyline_loft'
+  | 'crucible_arena'
+  | 'brick_pool_hall'
+  | 'timber_studio';
+
+export type CueSlot = 'poolPlay' | 'snookerPlay' | 'breakCue' | 'jumpCue';
+
+export type CueModelId =
+  | 'classic_maple'
+  | 'heritage_inlay'
+  | 'pro_ld_maple'
+  | 'carbon_revo'
+  | 'ash_heritage'
+  | 'master_ebony_ash'
+  | 'thunder_break'
+  | 'aero_jump';
+
+export type CueTimbreFamily =
+  | 'maple_crisp'
+  | 'soft_thud'
+  | 'carbon_thock'
+  | 'ash_brass'
+  | 'phenolic_crack';
+
+export interface EquippedCueLoadout {
+  poolPlay: CueModelId;
+  snookerPlay: CueModelId;
+  breakCue: CueModelId;
+  jumpCue: CueModelId;
+}
 export type AimAssistLevel = 'full' | 'ghost' | 'off';
 export type TableConditionPreset = 'club' | 'tournament' | 'pro_tight';
 
@@ -105,6 +137,8 @@ export interface CueStrike {
   tipY: number;
   /** Active cue type from Cue Kit (defaults to play_cue) */
   cueType?: CueType;
+  /** Specific Cue Model equipped in the active slot */
+  cueModelId?: CueModelId;
   /** Optional low-deflection shaft flag for Play Cue (reduces squirt from 2.5 deg to 1.8 deg) */
   lowDeflectionShaft?: boolean;
   /** Effective miscue-safe tip radius after Chalk Wear & Cue Kit scaling (defaults to 0.78) */
@@ -181,6 +215,7 @@ export interface ImpactEvent {
   ballA: number;
   ballB?: number;
   pocketIndex?: number;
+  cueTimbre?: CueTimbreFamily;
   speed: number;
   x: number;
   z: number;
@@ -303,6 +338,8 @@ export interface GameSettings {
   breakFormat: BreakFormat;
   shotClockEnabled: boolean;
   feltTheme: FeltTheme;
+  venueId: VenueId;
+  equippedCues: EquippedCueLoadout;
   tableCondition: TableConditionPreset;
   clothSpeedOverride: ClothSpeedSetting | null;
   pocketTightnessOverride: PocketTightnessSetting | null;

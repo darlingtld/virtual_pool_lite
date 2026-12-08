@@ -271,7 +271,11 @@ export class PhysicsWorld {
       }
     }
 
-    const cueProfile = resolveCueProfile(strike.cueType ?? 'play_cue', Boolean(strike.lowDeflectionShaft));
+    const cueProfile = resolveCueProfile(
+      strike.cueType ?? 'play_cue',
+      Boolean(strike.lowDeflectionShaft),
+      strike.cueModelId
+    );
     const maxSafeTip = Math.min(
       cueProfile.maxSafeTipR,
       strike.safeTipRadius !== undefined ? strike.safeTipRadius : MAX_TIP_OFFSET
@@ -310,14 +314,16 @@ export class PhysicsWorld {
       const energyPartition = (1 + massRatio) / (1 + massRatio * (1 + 2.5 * offCenterSq));
       effectiveSpeed = effectiveSpeed * Math.sqrt(energyPartition);
 
-      // Cue squirt scaled by active shaft profile (standard maple 2.5° vs LD 1.8° vs Break 2.8°)
-      const squirtCoeff = strike.cueType ? cueProfile.squirtRadPerNorm * 0.55 : SQUIRT_RAD_PER_NORM;
+      // Cue squirt scaled by active shaft profile (standard maple 2.4° vs LD 1.8° vs carbon 1.45° vs Break 2.8°)
+      const squirtCoeff =
+        strike.cueModelId || strike.cueType ? cueProfile.squirtRadPerNorm * 0.55 : SQUIRT_RAD_PER_NORM;
       launchYaw -= tipX * squirtCoeff * Math.cos(elev);
 
       this.shotEvents.impacts.push({
         type: cueProfile.tipKind === 'phenolic' ? 'cue_hit_phenolic' : 'cue_hit',
         time: 0,
         ballA: cue.id,
+        cueTimbre: cueProfile.timbre,
         speed: effectiveSpeed,
         x: cue.x,
         z: cue.z,

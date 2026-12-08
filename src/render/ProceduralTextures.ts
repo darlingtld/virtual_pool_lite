@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { FeltTheme, TableSpec } from '../types/game';
+import type { FeltTheme, TableSpec, VenueId } from '../types/game';
+import type { CueButtStyle, CueShaftStyle, CueWrapStyle } from '../physics/cueKit';
 import { buildCushionGeometry } from '../physics/cushionGeometry';
 export interface FeltPalette {
   base: string;
@@ -615,7 +616,10 @@ export function createHardwoodFloorTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createLoungeEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
+export function createVenueEnvironment(
+  renderer: THREE.WebGLRenderer,
+  venueId: VenueId
+): THREE.WebGLRenderTarget {
   const width = 512;
   const height = 256;
   const canvas = document.createElement('canvas');
@@ -623,47 +627,103 @@ export function createLoungeEnvironment(renderer: THREE.WebGLRenderer): THREE.Te
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
-  // Warm private billiard room sky-to-floor gradient
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0.0, '#1f1610');
-  grad.addColorStop(0.32, '#2c1f16');
-  grad.addColorStop(0.5, '#3b281c');
-  grad.addColorStop(0.68, '#231710');
-  grad.addColorStop(1.0, '#130d09');
+  if (venueId === 'skyline_loft') {
+    grad.addColorStop(0.0, '#0d1524');
+    grad.addColorStop(0.45, '#192f52');
+    grad.addColorStop(0.66, '#121b2b');
+    grad.addColorStop(1.0, '#080c14');
+  } else if (venueId === 'crucible_arena') {
+    grad.addColorStop(0.0, '#0a0d14');
+    grad.addColorStop(0.36, '#111622');
+    grad.addColorStop(0.62, '#090b10');
+    grad.addColorStop(1.0, '#040507');
+  } else if (venueId === 'brick_pool_hall') {
+    grad.addColorStop(0.0, '#221510');
+    grad.addColorStop(0.45, '#422318');
+    grad.addColorStop(0.68, '#25140e');
+    grad.addColorStop(1.0, '#120a07');
+  } else if (venueId === 'timber_studio') {
+    grad.addColorStop(0.0, '#5a5042');
+    grad.addColorStop(0.45, '#8c7e68');
+    grad.addColorStop(0.68, '#544a3c');
+    grad.addColorStop(1.0, '#332c24');
+  } else {
+    grad.addColorStop(0.0, '#1f1610');
+    grad.addColorStop(0.32, '#2c1f16');
+    grad.addColorStop(0.5, '#3b281c');
+    grad.addColorStop(0.68, '#231710');
+    grad.addColorStop(1.0, '#130d09');
+  }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // Three bright warm overhead pendant lamp reflections at zenith (crucial for glossy ball speculars!)
-  const lamps = [width * 0.34, width * 0.5, width * 0.66];
-  for (const lx of lamps) {
-    const lg = ctx.createRadialGradient(lx, height * 0.16, 4, lx, height * 0.16, 56);
-    lg.addColorStop(0, 'rgba(255, 248, 224, 1.0)');
-    lg.addColorStop(0.28, 'rgba(255, 232, 182, 0.85)');
-    lg.addColorStop(0.65, 'rgba(218, 165, 92, 0.25)');
-    lg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  // Overhead zenith fixture highlights (4:1-10:1 contrast cores for glossy phenolic balls)
+  if (venueId === 'skyline_loft' || venueId === 'timber_studio' || venueId === 'crucible_arena') {
+    const stripCol = venueId === 'crucible_arena' ? 'rgba(246, 250, 255, 1.0)' : 'rgba(255, 250, 236, 1.0)';
+    const lg = ctx.createLinearGradient(width * 0.22, 0, width * 0.78, 0);
+    lg.addColorStop(0, 'rgba(255,255,255,0)');
+    lg.addColorStop(0.18, stripCol);
+    lg.addColorStop(0.82, stripCol);
+    lg.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = lg;
-    ctx.beginPath();
-    ctx.arc(lx, height * 0.16, 56, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillRect(width * 0.22, height * 0.12, width * 0.56, 22);
+  } else {
+    for (const lx of [width * 0.34, width * 0.5, width * 0.66]) {
+      const lg = ctx.createRadialGradient(lx, height * 0.16, 4, lx, height * 0.16, 56);
+      lg.addColorStop(0, 'rgba(255, 248, 224, 1.0)');
+      lg.addColorStop(0.28, 'rgba(255, 232, 182, 0.85)');
+      lg.addColorStop(0.65, 'rgba(218, 165, 92, 0.25)');
+      lg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(lx, height * 0.16, 56, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  // Subtle green felt bounce glow near horizon
+  // Subtle felt bounce glow near horizon
   const feltGlow = ctx.createLinearGradient(0, height * 0.52, 0, height * 0.72);
   feltGlow.addColorStop(0, 'rgba(28, 92, 58, 0.0)');
-  feltGlow.addColorStop(0.5, 'rgba(28, 92, 58, 0.18)');
+  feltGlow.addColorStop(0.5, 'rgba(28, 92, 58, 0.16)');
   feltGlow.addColorStop(1, 'rgba(28, 92, 58, 0.0)');
   ctx.fillStyle = feltGlow;
   ctx.fillRect(0, height * 0.52, width, height * 0.2);
 
-  // Soft warm wall sconces
-  for (const sx of [width * 0.12, width * 0.88]) {
-    const sg = ctx.createRadialGradient(sx, height * 0.42, 2, sx, height * 0.42, 48);
-    sg.addColorStop(0, 'rgba(255, 212, 148, 0.65)');
-    sg.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = sg;
-    ctx.beginPath();
-    ctx.arc(sx, height * 0.42, 48, 0, Math.PI * 2);
-    ctx.fill();
+  // Venue-specific mid-horizon reflection signature
+  if (venueId === 'skyline_loft') {
+    const winBand = ctx.createLinearGradient(width * 0.2, height * 0.35, width * 0.8, height * 0.55);
+    winBand.addColorStop(0, 'rgba(72, 146, 235, 0.0)');
+    winBand.addColorStop(0.5, 'rgba(92, 170, 255, 0.45)');
+    winBand.addColorStop(1, 'rgba(72, 146, 235, 0.0)');
+    ctx.fillStyle = winBand;
+    ctx.fillRect(width * 0.18, height * 0.32, width * 0.64, height * 0.24);
+  } else if (venueId === 'brick_pool_hall') {
+    const neon1 = ctx.createRadialGradient(width * 0.18, height * 0.44, 4, width * 0.18, height * 0.44, 58);
+    neon1.addColorStop(0, 'rgba(255, 102, 74, 0.52)');
+    neon1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = neon1;
+    ctx.fillRect(0, height * 0.2, width * 0.42, height * 0.5);
+  } else if (venueId === 'timber_studio') {
+    const shoji = ctx.createLinearGradient(0, height * 0.3, 0, height * 0.58);
+    shoji.addColorStop(0, 'rgba(242, 232, 212, 0.0)');
+    shoji.addColorStop(0.5, 'rgba(242, 232, 212, 0.52)');
+    shoji.addColorStop(1, 'rgba(242, 232, 212, 0.0)');
+    ctx.fillStyle = shoji;
+    ctx.fillRect(width * 0.15, height * 0.3, width * 0.7, height * 0.28);
+  } else if (venueId === 'crucible_arena') {
+    ctx.fillStyle = 'rgba(245, 210, 128, 0.22)';
+    ctx.fillRect(0, height * 0.55, width, 8);
+  } else {
+    for (const sx of [width * 0.12, width * 0.88]) {
+      const sg = ctx.createRadialGradient(sx, height * 0.42, 2, sx, height * 0.42, 48);
+      sg.addColorStop(0, 'rgba(255, 212, 148, 0.65)');
+      sg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.arc(sx, height * 0.42, 48, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   const eqTex = new THREE.CanvasTexture(canvas);
@@ -675,5 +735,404 @@ export function createLoungeEnvironment(renderer: THREE.WebGLRenderer): THREE.Te
   const envRT = pmrem.fromEquirectangular(eqTex);
   eqTex.dispose();
   pmrem.dispose();
-  return envRT.texture;
+  return envRT;
+}
+
+export function createLoungeEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
+  return createVenueEnvironment(renderer, 'walnut_parlor').texture;
+}
+
+export function createBrickTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#241a16';
+  ctx.fillRect(0, 0, w, h);
+
+  const rows = 16;
+  const cols = 6;
+  const bh = h / rows;
+  const bw = w / cols;
+  let seed = 4021;
+  const rand = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let r = 0; r < rows; r++) {
+    const offset = r % 2 === 0 ? 0 : bw * 0.5;
+    for (let col = -1; col <= cols; col++) {
+      const x = col * bw + offset;
+      const y = r * bh;
+      const v = 0.78 + rand() * 0.42;
+      const red = Math.min(255, Math.floor(116 * v));
+      const grn = Math.min(255, Math.floor(54 * v));
+      const blu = Math.min(255, Math.floor(40 * v));
+      ctx.fillStyle = `rgb(${red},${grn},${blu})`;
+      ctx.fillRect(x + 2, y + 2, bw - 4, bh - 4);
+      ctx.fillStyle = `rgba(0,0,0,${0.08 + rand() * 0.14})`;
+      ctx.fillRect(x + 2, y + bh - 6, bw - 4, 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 2);
+  return tex;
+}
+
+export function createSkylineTexture(): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  const sky = ctx.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0.0, '#070e1c');
+  sky.addColorStop(0.55, '#0f203d');
+  sky.addColorStop(0.84, '#1b355c');
+  sky.addColorStop(1.0, '#0b1424');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, h);
+
+  let seed = 7717;
+  const rand = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 85; i++) {
+    ctx.fillStyle = `rgba(205, 226, 255, ${0.15 + rand() * 0.45})`;
+    ctx.fillRect(rand() * w, rand() * h * 0.48, 2, 2);
+  }
+
+  const drawLayer = (count: number, minH: number, maxH: number, bodyCol: string, winAlpha: number): void => {
+    for (let i = 0; i < count; i++) {
+      const bw = 26 + rand() * 64;
+      const bh = minH + rand() * (maxH - minH);
+      const bx = (i / count) * w + (rand() - 0.5) * 35;
+      const by = h - bh;
+      ctx.fillStyle = bodyCol;
+      ctx.fillRect(bx, by, bw, bh);
+      if (rand() > 0.72) {
+        ctx.fillRect(bx + bw * 0.46, by - 26, 3, 26);
+        ctx.fillStyle = 'rgba(255, 84, 72, 0.75)';
+        ctx.fillRect(bx + bw * 0.45, by - 28, 5, 4);
+      }
+      for (let wy = by + 10; wy < h - 18; wy += 10) {
+        for (let wx = bx + 5; wx < bx + bw - 6; wx += 8) {
+          if (rand() > 0.52) {
+            const warm = rand() > 0.42;
+            ctx.fillStyle = warm
+              ? `rgba(255, 214, 148, ${winAlpha * (0.45 + rand() * 0.55)})`
+              : `rgba(148, 206, 255, ${winAlpha * (0.35 + rand() * 0.5)})`;
+            ctx.fillRect(wx, wy, 4, 5);
+          }
+        }
+      }
+    }
+  };
+  drawLayer(26, 120, 290, '#0a1426', 0.45);
+  drawLayer(18, 90, 240, '#060c18', 0.72);
+
+  const water = ctx.createLinearGradient(0, h * 0.84, 0, h);
+  water.addColorStop(0, 'rgba(32, 68, 118, 0.35)');
+  water.addColorStop(1, 'rgba(5, 10, 20, 0.92)');
+  ctx.fillStyle = water;
+  ctx.fillRect(0, h * 0.84, w, h * 0.16);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createNeonSignTexture(
+  text: string,
+  sub: string,
+  mainColor: string,
+  accentColor: string
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 192;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#120b09';
+  ctx.fillRect(0, 0, 512, 192);
+
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 6;
+  ctx.shadowColor = accentColor;
+  ctx.shadowBlur = 18;
+  ctx.strokeRect(16, 16, 480, 160);
+
+  ctx.font = '800 58px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = mainColor;
+  ctx.shadowColor = mainColor;
+  ctx.shadowBlur = 24;
+  ctx.fillText(text, 256, 84);
+
+  ctx.font = '700 22px -apple-system, sans-serif';
+  ctx.fillStyle = accentColor;
+  ctx.shadowColor = accentColor;
+  ctx.shadowBlur = 12;
+  ctx.fillText(sub, 256, 140);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createShojiTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createLinearGradient(0, 0, 0, 512);
+  g.addColorStop(0, '#ded6c5');
+  g.addColorStop(0.5, '#d5ccb8');
+  g.addColorStop(1, '#c3b8a3');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 512, 512);
+
+  let seed = 9187;
+  const rand = (): number => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 450; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,252,244,0.09)' : 'rgba(130,115,92,0.06)';
+    ctx.fillRect(rand() * 512, rand() * 512, 10 + rand() * 32, 2);
+  }
+
+  ctx.fillStyle = '#6c5238';
+  for (let x = 0; x <= 512; x += 64) ctx.fillRect(x - 3, 0, 6, 512);
+  for (let y = 0; y <= 512; y += 85) ctx.fillRect(0, y - 3, 512, 6);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+export function createScoreboardTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 160;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#0c1118';
+  ctx.fillRect(0, 0, 512, 160);
+  ctx.strokeStyle = '#c89e4b';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 504, 152);
+  ctx.fillStyle = '#d9b166';
+  ctx.font = '700 22px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('WORLD CHAMPIONSHIP · CRUCIBLE ARENA', 256, 44);
+  ctx.fillStyle = '#edf4ff';
+  ctx.font = '800 54px -apple-system, sans-serif';
+  ctx.fillText('TABLE 1   LIVE', 256, 114);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createParlorArtworkTexture(variant: 0 | 1): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 320;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#221a14';
+  ctx.fillRect(0, 0, 256, 320);
+  ctx.fillStyle = '#e7ddc8';
+  ctx.fillRect(18, 18, 220, 284);
+  ctx.fillStyle = variant === 0 ? '#183d2c' : '#2d1c17';
+  ctx.fillRect(32, 32, 192, 212);
+  if (variant === 0) {
+    // Vintage 8-ball print
+    ctx.fillStyle = '#111215';
+    ctx.beginPath();
+    ctx.arc(128, 136, 54, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f4efe2';
+    ctx.beginPath();
+    ctx.arc(128, 136, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#111215';
+    ctx.font = '800 28px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('8', 128, 137);
+  } else {
+    // Vintage crossed cues & triangle emblem
+    ctx.strokeStyle = '#d9b166';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(64, 196);
+    ctx.lineTo(192, 76);
+    ctx.moveTo(192, 196);
+    ctx.lineTo(64, 76);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(128, 86);
+    ctx.lineTo(172, 174);
+    ctx.lineTo(84, 174);
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#3a2c22';
+  ctx.font = '700 13px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(variant === 0 ? 'LEAFFISH CLUB · 1928' : 'CHAMPIONSHIP BILLIARDS', 128, 274);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createCueShaftTexture(style: CueShaftStyle): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  if (style === 'carbon') {
+    ctx.fillStyle = '#181a1f';
+    ctx.fillRect(0, 0, 512, 128);
+    for (let y = 0; y < 128; y += 6) {
+      for (let x = 0; x < 512; x += 6) {
+        const bright = ((x + y) / 6) % 2 === 0;
+        ctx.fillStyle = bright ? 'rgba(78,84,96,0.44)' : 'rgba(10,11,14,0.55)';
+        ctx.fillRect(x, y, 4, 4);
+      }
+    }
+  } else if (style === 'graphite') {
+    const g = ctx.createLinearGradient(0, 0, 0, 128);
+    g.addColorStop(0, '#2a2829');
+    g.addColorStop(0.5, '#3d393a');
+    g.addColorStop(1, '#222021');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 128);
+  } else if (style === 'ash') {
+    ctx.fillStyle = '#ebd4a2';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = 'rgba(138, 102, 54, 0.38)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 11; i++) {
+      const x = 35 + i * 44;
+      ctx.beginPath();
+      ctx.moveTo(x - 28, 0);
+      ctx.lineTo(x, 64);
+      ctx.lineTo(x - 28, 128);
+      ctx.stroke();
+    }
+  } else {
+    ctx.fillStyle = style === 'ld_maple' ? '#edd6aa' : '#e4c28e';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.fillStyle = style === 'ld_maple' ? 'rgba(150, 114, 68, 0.24)' : 'rgba(148, 104, 54, 0.16)';
+    for (let y = 0; y < 128; y += style === 'ld_maple' ? 12 : 7) {
+      ctx.fillRect(0, y, 512, style === 'ld_maple' ? 1.5 : 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createCueButtTexture(style: CueButtStyle): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const palettes: Record<CueButtStyle, { base: string; point: string; accent: string; ring: string }> = {
+    walnut_points: { base: '#3d2417', point: '#1b100b', accent: '#c99b4a', ring: '#e8d7b0' },
+    turquoise_ebony: { base: '#151317', point: '#27b8b0', accent: '#f3ede0', ring: '#d8dfe8' },
+    burgundy_curly: { base: '#5a1622', point: '#340b12', accent: '#e5ecf4', ring: '#d5dde6' },
+    obsidian_red: { base: '#121418', point: '#262932', accent: '#df3b3b', ring: '#c9d0da' },
+    ebony_splice: { base: '#141212', point: '#b53a28', accent: '#e5c686', ring: '#d4a648' },
+    master_splice: { base: '#121413', point: '#1d7850', accent: '#ecc45e', ring: '#dfb458' },
+    crimson_break: { base: '#3c1412', point: '#191414', accent: '#d87b32', ring: '#c8cfd8' },
+    midnight_jump: { base: '#182438', point: '#0e1624', accent: '#5db7ff', ring: '#dce4ef' },
+  };
+  const p = palettes[style];
+  ctx.fillStyle = p.base;
+  ctx.fillRect(0, 0, 512, 256);
+
+  for (let i = 0; i < 4; i++) {
+    const cy = 32 + i * 64;
+    ctx.fillStyle = p.accent;
+    ctx.beginPath();
+    ctx.moveTo(20, cy);
+    ctx.lineTo(255, cy - 22);
+    ctx.lineTo(255, cy + 22);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = p.point;
+    ctx.beginPath();
+    ctx.moveTo(46, cy);
+    ctx.lineTo(255, cy - 16);
+    ctx.lineTo(255, cy + 16);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = style === 'turquoise_ebony' ? p.point : p.accent;
+    ctx.beginPath();
+    ctx.moveTo(390, cy - 10);
+    ctx.lineTo(426, cy);
+    ctx.lineTo(390, cy + 10);
+    ctx.lineTo(354, cy);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = p.ring;
+  ctx.fillRect(4, 0, 8, 256);
+  ctx.fillRect(320, 0, 6, 256);
+  ctx.fillRect(486, 0, 8, 256);
+
+  if (style === 'ebony_splice' || style === 'master_splice') {
+    ctx.fillStyle = p.ring;
+    ctx.fillRect(435, 108, 38, 40);
+    ctx.fillStyle = '#181410';
+    ctx.fillRect(441, 114, 26, 28);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createCueWrapTexture(style: Exclude<CueWrapStyle, 'wrapless'>): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  if (style === 'linen') {
+    ctx.fillStyle = '#181616';
+    ctx.fillRect(0, 0, 256, 128);
+    for (let x = 0; x < 256; x += 3) {
+      ctx.fillStyle = x % 6 === 0 ? 'rgba(220,210,195,0.12)' : 'rgba(0,0,0,0.22)';
+      ctx.fillRect(x, 0, 1.5, 128);
+    }
+  } else {
+    ctx.fillStyle = '#201613';
+    ctx.fillRect(0, 0, 256, 128);
+    let seed = 6401;
+    const rand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 420; i++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,220,190,0.05)' : 'rgba(0,0,0,0.18)';
+      ctx.fillRect(rand() * 256, rand() * 128, 3 + rand() * 5, 2 + rand() * 3);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }

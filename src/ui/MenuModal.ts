@@ -4,6 +4,9 @@ import type {
   AimAssistLevel,
   ChalkWearMode,
   ClothSpeedSetting,
+  CueModelId,
+  CueSlot,
+  CueTimbreFamily,
   FeltTheme,
   GameMode,
   GameSettings,
@@ -17,13 +20,20 @@ import type {
   StrokeMode,
   StrokeStraightnessMode,
   TableConditionPreset,
+  VenueId,
 } from '../types/game';
 import { AI_PERSONAS } from '../ai/aiPersonas';
 import { CAREER_TOUR_STOPS } from '../match/careerTour';
 import { CAREER_MILESTONES, getPotAccuracyPct } from '../match/MatchStats';
-import { clampAimAssistForPreset, REALISM_PRESETS } from '../physics/cueKit';
+import {
+  clampAimAssistForPreset,
+  getCueModelsForSlot,
+  REALISM_PRESETS,
+} from '../physics/cueKit';
 import { CORE_DRILLS, type DrillDefinition } from '../practice/drills';
 import type { SavedTableSetup } from '../practice/PracticeManager';
+import { VENUE_LIST, VENUES } from '../render/venueCatalog';
+import { CuePreviewStage, type CuePreviewFocus } from './CuePreviewStage';
 import { buildLobbySummary } from './lobbyModel';
 
 export type MenuTab = 'match' | 'career' | 'practice' | 'drills';
@@ -32,6 +42,11 @@ export interface MenuCallbacks {
   onApplySettings: (next: GameSettings, restartFrame: boolean) => void;
   onStartQuickMatch: (next: GameSettings) => void;
   onPreviewLobbyMode: (mode: GameMode, language: Language) => void;
+  onSelectVenue: (venueId: VenueId) => void;
+  onEquipCueModel: (slot: CueSlot, modelId: CueModelId) => void;
+  onOpenCueRack: (origin: 'lobby' | 'menu', draft?: GameSettings) => void;
+  onCloseCueRack: (origin: 'lobby' | 'menu') => void;
+  onPreviewCueStrike: (timbre: CueTimbreFamily) => void;
   onOpenLobby: () => void;
   onOpenMenuTab: (tab: MenuTab, draft: GameSettings) => void;
   onResumeLobby: () => void;
@@ -51,13 +66,22 @@ export interface MenuCallbacks {
 export class MenuModal {
   private readonly root: HTMLElement;
   private readonly cb: MenuCallbacks;
+  private cuePreviewStage: CuePreviewStage | null = null;
 
   constructor(root: HTMLElement, callbacks: MenuCallbacks) {
     this.root = root;
     this.cb = callbacks;
   }
 
+  private disposeCuePreview(): void {
+    if (this.cuePreviewStage) {
+      this.cuePreviewStage.dispose();
+      this.cuePreviewStage = null;
+    }
+  }
+
   public hide(): void {
+    this.disposeCuePreview();
     this.root.innerHTML = '';
     this.root.classList.remove('visible');
   }
@@ -75,10 +99,10 @@ export class MenuModal {
       clearedCareerStops?: string[];
     }
   ): void {
-    const draft: GameSettings = { ...settings };
+    this.disposeCuePreview();
+    const draft: GameSettings = { ...settings, equippedCues: { ...settings.equippedCues } };
     const drillStars = opts?.drillStars ?? {};
     const clearedStops = opts?.clearedCareerStops ?? [];
-
     const render = (): void => {
       const zh = draft.language === 'zh';
       const summary = buildLobbySummary(draft.mode, clearedStops, drillStars);
@@ -116,6 +140,7 @@ export class MenuModal {
                     ? `<button class="btn-secondary lobby-top-btn" id="lobby-resume">${zh ? '继续当前对局 (Esc)' : 'Resume (Esc)'}</button>`
                     : ''
                 }
+                <button class="lang-toggle lobby-cuerack-btn" id="lobby-cue-rack">${zh ? '球杆房' : 'Cue Rack'}</button>
                 <button class="lang-toggle" id="lobby-settings">${zh ? '⚙ 高级设置' : '⚙ Settings'}</button>
                 <button class="lang-toggle" id="lobby-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
               </div>
@@ -147,9 +172,24 @@ export class MenuModal {
                 <span class="lobby-ruleset-sub">${zh ? '12 尺标准赛台 · 红彩交替 · 清彩争黑' : '12ft Match Table · 15 Reds · Colors'}</span>
               </button>
             </div>
+            <div class="lobby-section-head" style="margin-top:12px">
+              <span class="sec-label">${zh ? '2. 选择球室场馆（点击实时切换 3D 球房）' : '2. Choose Venue (Live 3D Room Switch)'}</span>
+              <span class="lobby-hint">${zh ? VENUES[draft.venueId].nameZh : VENUES[draft.venueId].nameEn}</span>
+            </div>
+            <div class="lobby-venue-strip">
+              ${VENUE_LIST.map(
+                (vn) => `
+                <button class="lobby-venue-pill ${draft.venueId === vn.id ? 'active' : ''}" data-lobby-venue="${vn.id}" title="${zh ? vn.taglineZh : vn.taglineEn}">
+                  <span class="venue-swatch" style="background:${vn.swatchCss}"></span>
+                  <span class="venue-pill-text">
+                    <span class="venue-pill-name">${zh ? vn.shortZh : vn.shortEn}</span>
+                  </span>
+                </button>`
+              ).join('')}
+            </div>
 
-            <div class="lobby-section-head" style="margin-top:14px">
-              <span class="sec-label">${zh ? '2. 选择进入模式' : '2. Choose How to Enter'}</span>
+            <div class="lobby-section-head" style="margin-top:12px">
+              <span class="sec-label">${zh ? '3. 选择进入模式' : '3. Choose How to Enter'}</span>
               <span class="lobby-hint">${modeLabel} · ${raceText}</span>
             </div>
             <div class="lobby-mode-grid">
@@ -289,6 +329,9 @@ export class MenuModal {
       this.root.querySelector('#lobby-settings')?.addEventListener('click', () => {
         this.cb.onOpenMenuTab('match', draft);
       });
+      this.root.querySelector('#lobby-cue-rack')?.addEventListener('click', () => {
+        this.cb.onOpenCueRack('lobby', draft);
+      });
       this.root.querySelector('#lobby-lang')?.addEventListener('click', () => {
         draft.language = draft.language === 'zh' ? 'en' : 'zh';
         this.cb.onPreviewLobbyMode(draft.mode, draft.language);
@@ -299,6 +342,13 @@ export class MenuModal {
         btn.addEventListener('click', () => {
           draft.mode = btn.dataset.lobbyMode as GameMode;
           this.cb.onPreviewLobbyMode(draft.mode, draft.language);
+          render();
+        });
+      });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-lobby-venue]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draft.venueId = btn.dataset.lobbyVenue as VenueId;
+          this.cb.onSelectVenue(draft.venueId);
           render();
         });
       });
@@ -373,6 +423,205 @@ export class MenuModal {
     render();
   }
 
+  public showCueRack(
+    settings: GameSettings,
+    origin: 'lobby' | 'menu',
+    initialSlot?: CueSlot
+  ): void {
+    this.disposeCuePreview();
+    const draft: GameSettings = { ...settings, equippedCues: { ...settings.equippedCues } };
+    let activeSlot: CueSlot = initialSlot ?? (draft.mode === 'snooker' ? 'snookerPlay' : 'poolPlay');
+    let inspectedCueId: CueModelId = draft.equippedCues[activeSlot];
+    let focus: CuePreviewFocus = 'full';
+
+    const slotLabel = (slot: CueSlot, zh: boolean): string => {
+      if (slot === 'poolPlay') return zh ? '美式/中八打杆 (4)' : 'Pool Play (4)';
+      if (slot === 'snookerPlay') return zh ? '斯诺克专杆 (2)' : 'Snooker (2)';
+      if (slot === 'breakCue') return zh ? '冲球杆 (1)' : 'Break Cue (1)';
+      return zh ? '跳球杆 (1)' : 'Jump Cue (1)';
+    };
+
+    const render = (): void => {
+      this.disposeCuePreview();
+      const zh = draft.language === 'zh';
+      const slotModels = getCueModelsForSlot(activeSlot);
+      const cue = slotModels.find((m) => m.id === inspectedCueId) ?? slotModels[0];
+      inspectedCueId = cue.id;
+      const isEquipped = draft.equippedCues[activeSlot] === cue.id;
+      const activeVenue = VENUES[draft.venueId];
+
+      const ldPct = Math.round(Math.max(15, Math.min(100, ((3.0 - cue.squirtDeg) / 1.75) * 100)));
+      const spinPct = Math.round(Math.max(20, Math.min(100, (cue.maxSafeTipR / 0.82) * 100)));
+      const chalkHoldPct =
+        cue.tipKind === 'phenolic'
+          ? Math.round(cue.maxSafeTipR * 82)
+          : Math.round(Math.max(55, Math.min(96, (1.68 - cue.chalkWearMult) * 100)));
+      const powerPct = Math.round(Math.max(60, Math.min(100, ((cue.speedScale - 0.9) / 0.25) * 100)));
+
+      this.root.classList.add('visible');
+      this.root.innerHTML = `
+        <div class="modal-backdrop lobby-backdrop">
+          <div class="modal-card cuerack-card">
+            <div class="modal-header lobby-header">
+              <div>
+                <h1 class="brand-title">${zh ? '球杆房与球室展柜' : 'Cue Rack & Venues'}</h1>
+                <p class="brand-sub">${
+                  zh
+                    ? '360° 赏析 8 款工艺球杆 · 切换 5 座球室即时换景 · 随时装备立即生效'
+                    : 'Inspect 8 crafted cues in 3D · Live-switch 5 Venues · Instant equip'
+                }</p>
+              </div>
+              <div class="lobby-top-actions">
+                <span class="lobby-badge">${zh ? activeVenue.shortZh : activeVenue.shortEn}</span>
+                <button class="btn-secondary lobby-top-btn" id="cuerack-back">${
+                  origin === 'lobby'
+                    ? zh
+                      ? '← 返回开局大厅 (Esc)'
+                      : '← Lobby (Esc)'
+                    : zh
+                      ? '← 返回对局 (Esc)'
+                      : '← Back (Esc)'
+                }</button>
+                <button class="lang-toggle" id="cuerack-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
+              </div>
+            </div>
+
+            <div class="lobby-venue-strip" style="margin-bottom:12px">
+              ${VENUE_LIST.map(
+                (vn) => `
+                <button class="lobby-venue-pill ${draft.venueId === vn.id ? 'active' : ''}" data-cr-venue="${vn.id}" title="${zh ? vn.taglineZh : vn.taglineEn}">
+                  <span class="venue-swatch" style="background:${vn.swatchCss}"></span>
+                  <span class="venue-pill-text">
+                    <span class="venue-pill-name">${zh ? vn.shortZh : vn.shortEn}</span>
+                  </span>
+                </button>`
+              ).join('')}
+            </div>
+
+            <div class="menu-tabs" style="margin-bottom:10px">
+              ${(['poolPlay', 'snookerPlay', 'breakCue', 'jumpCue'] as CueSlot[])
+                .map(
+                  (s) =>
+                    `<button class="menu-tab ${activeSlot === s ? 'active' : ''}" data-cr-slot="${s}">${slotLabel(s, zh)}</button>`
+                )
+                .join('')}
+            </div>
+
+            <div class="cuerack-split">
+              <div class="cue-stage-wrap">
+                <div id="cuerack-3d-host" style="width:100%;height:100%"></div>
+                <div class="cue-cam-bar">
+                  <button class="cue-cam-chip ${focus === 'full' ? 'active' : ''}" data-cr-focus="full">${zh ? '全杆视角' : 'Full'}</button>
+                  <button class="cue-cam-chip ${focus === 'tip' ? 'active' : ''}" data-cr-focus="tip">${zh ? '皮头与先角' : 'Tip & Ferrule'}</button>
+                  <button class="cue-cam-chip ${focus === 'butt' ? 'active' : ''}" data-cr-focus="butt">${zh ? '后把镶嵌' : 'Butt & Inlays'}</button>
+                </div>
+                <span class="cue-stage-hint">${zh ? '左右拖动 360° 赏析' : 'Drag to spin 360°'}</span>
+              </div>
+
+              <div class="cuerack-spec-panel">
+                <div class="cuerack-spec-head">
+                  <div>
+                    <div class="cuerack-cue-title">${zh ? cue.nameZh : cue.nameEn}</div>
+                    <div class="cuerack-cue-sub">${zh ? cue.nameEn : cue.nameZh} · ${zh ? cue.tipLabelZh : cue.tipLabelEn}</div>
+                  </div>
+                  <span class="lobby-badge ${isEquipped ? 'green' : ''}">${
+                    isEquipped ? (zh ? '✓ 已装备' : '✓ Equipped') : zh ? '可装备' : 'Available'
+                  }</span>
+                </div>
+                <p class="cuerack-craft-desc">${zh ? cue.craftZh : cue.craftEn}</p>
+                <div class="cuerack-bars">
+                  <div class="stat-bar-row"><span>${zh ? '低偏转控线' : 'Low Squirt'}</span><div class="stat-track"><div class="stat-fill" style="width:${ldPct}%"></div></div><span class="stat-val">${cue.squirtDeg.toFixed(2)}°</span></div>
+                  <div class="stat-bar-row"><span>${zh ? '加塞容错' : 'Safe Spin'}</span><div class="stat-track"><div class="stat-fill" style="width:${spinPct}%"></div></div><span class="stat-val">${cue.maxSafeTipR.toFixed(2)}R</span></div>
+                  <div class="stat-bar-row"><span>${zh ? '巧粉保持' : 'Chalk Hold'}</span><div class="stat-track"><div class="stat-fill" style="width:${chalkHoldPct}%"></div></div><span class="stat-val">${chalkHoldPct}%</span></div>
+                  <div class="stat-bar-row"><span>${zh ? '击球传导' : 'Power'}</span><div class="stat-track"><div class="stat-fill" style="width:${powerPct}%"></div></div><span class="stat-val">${cue.speedScale.toFixed(2)}×</span></div>
+                </div>
+                <div class="cuerack-spec-foot">
+                  <button class="lobby-chip" id="cuerack-audition" title="${zh ? '试听击球材质音色' : 'Audition strike timbre'}">🔊 ${zh ? cue.timbreLabelZh : cue.timbreLabelEn}</button>
+                  <button class="${isEquipped ? 'btn-secondary' : 'btn-primary'} cuerack-equip-btn" id="cuerack-equip">${
+                    isEquipped ? (zh ? '当前已装备' : 'Equipped') : zh ? '装备到此槽位' : 'Equip Cue'
+                  }</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="cuerack-grid">
+              ${slotModels
+                .map((m) => {
+                  const eq = draft.equippedCues[m.slot] === m.id;
+                  const sel = m.id === cue.id;
+                  return `
+                  <button class="cuerack-item ${sel ? 'selected' : ''} ${eq ? 'equipped' : ''}" data-cr-cue="${m.id}">
+                    <div class="cuerack-item-top">
+                      <span class="cuerack-item-name">${zh ? m.nameZh : m.nameEn}</span>
+                      ${eq ? `<span class="eq-pill">${zh ? '● 装备中' : '● On'}</span>` : ''}
+                    </div>
+                    <div class="cuerack-item-meta">${zh ? m.tipLabelZh : m.tipLabelEn} · ${m.squirtDeg.toFixed(2)}°</div>
+                  </button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        </div>
+      `;
+
+      const host3d = this.root.querySelector<HTMLElement>('#cuerack-3d-host');
+      if (host3d) {
+        this.cuePreviewStage = new CuePreviewStage(host3d);
+        this.cuePreviewStage.setCueModel(cue.id);
+        this.cuePreviewStage.setFocus(focus);
+      }
+
+      this.root.querySelector('#cuerack-back')?.addEventListener('click', () => {
+        this.disposeCuePreview();
+        this.cb.onCloseCueRack(origin);
+      });
+      this.root.querySelector('#cuerack-lang')?.addEventListener('click', () => {
+        draft.language = draft.language === 'zh' ? 'en' : 'zh';
+        this.cb.onPreviewLobbyMode(draft.mode, draft.language);
+        render();
+      });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-cr-venue]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draft.venueId = btn.dataset.crVenue as VenueId;
+          this.cb.onSelectVenue(draft.venueId);
+          render();
+        });
+      });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-cr-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeSlot = btn.dataset.crSlot as CueSlot;
+          inspectedCueId = draft.equippedCues[activeSlot];
+          render();
+        });
+      });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-cr-cue]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          inspectedCueId = btn.dataset.crCue as CueModelId;
+          render();
+        });
+      });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-cr-focus]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          focus = btn.dataset.crFocus as CuePreviewFocus;
+          this.cuePreviewStage?.setFocus(focus);
+          this.root.querySelectorAll<HTMLButtonElement>('[data-cr-focus]').forEach((b) => {
+            b.classList.toggle('active', b.dataset.crFocus === focus);
+          });
+        });
+      });
+      this.root.querySelector('#cuerack-audition')?.addEventListener('click', () => {
+        this.cb.onPreviewCueStrike(cue.timbre);
+      });
+      this.root.querySelector('#cuerack-equip')?.addEventListener('click', () => {
+        draft.equippedCues[cue.slot] = cue.id;
+        this.cb.onEquipCueModel(cue.slot, cue.id);
+        render();
+      });
+    };
+
+    render();
+  }
+
   public showMenu(
     settings: GameSettings,
     stats: PlayerStats,
@@ -384,7 +633,8 @@ export class MenuModal {
       clearedCareerStops?: string[];
     }
   ): void {
-    const draft: GameSettings = { ...settings };
+    this.disposeCuePreview();
+    const draft: GameSettings = { ...settings, equippedCues: { ...settings.equippedCues } };
     let activeTab: MenuTab = opts?.initialTab ?? 'match';
     const drillStars = opts?.drillStars ?? {};
     const clearedStops = new Set(opts?.clearedCareerStops ?? []);
@@ -474,6 +724,15 @@ export class MenuModal {
                     <button class="seg-btn ${draft.mode === 'chinese8' ? 'active' : ''}" data-val="chinese8">${zh ? '中式八球' : 'Chinese 8-Ball'}</button>
                     <button class="seg-btn ${draft.mode === 'nineBall' ? 'active' : ''}" data-val="nineBall">${zh ? '美式 9 球' : '9-Ball'}</button>
                     <button class="seg-btn ${draft.mode === 'snooker' ? 'active' : ''}" data-val="snooker">${zh ? '斯诺克 12ft' : 'Snooker 12ft'}</button>
+                  </div>
+                </div>
+                <div class="menu-section">
+                  <label class="sec-label">${zh ? '球室场馆 (Venue)' : 'Venue'}</label>
+                  <div class="seg-row" data-field="venueId">
+                    ${VENUE_LIST.map(
+                      (vn) =>
+                        `<button class="seg-btn ${draft.venueId === vn.id ? 'active' : ''}" data-val="${vn.id}">${zh ? vn.shortZh : vn.shortEn}</button>`
+                    ).join('')}
                   </div>
                 </div>
                 <div class="menu-section">
@@ -572,6 +831,15 @@ export class MenuModal {
                 </div>
               </div>
               <div class="menu-section">
+                <label class="sec-label">${zh ? '球室场馆 (Venue)' : 'Venue'}</label>
+                <div class="seg-row" data-field="venueId">
+                  ${VENUE_LIST.map(
+                    (vn) =>
+                      `<button class="seg-btn ${draft.venueId === vn.id ? 'active' : ''}" data-val="${vn.id}">${zh ? vn.shortZh : vn.shortEn}</button>`
+                  ).join('')}
+                </div>
+              </div>
+              <div class="menu-section">
                 <label class="sec-label">${zh ? '球桌工况 (Table Condition)' : 'Table Condition'}</label>
                 <div class="seg-row" data-field="tableCondition">
                   <button class="seg-btn ${draft.tableCondition === 'club' ? 'active' : ''}" data-val="club">${zh ? '俱乐部慢台' : 'Club Slow'}</button>
@@ -666,6 +934,7 @@ export class MenuModal {
                 <p class="brand-sub">${zh ? '经典胡桃木私人球房 · 6-DOF 仿真台球' : 'Classic Walnut Lounge · 6-DOF Billiards'}</p>
               </div>
               <div class="lobby-top-actions">
+                <button class="lang-toggle lobby-cuerack-btn" id="m-open-cuerack">${zh ? '球杆房' : 'Cue Rack'}</button>
                 <button class="lang-toggle" id="m-open-lobby">${zh ? '← 模式大厅' : '← Mode Lobby'}</button>
                 <button class="lang-toggle" id="m-lang">${zh ? 'EN / 中文' : '中文 / EN'}</button>
               </div>
@@ -712,6 +981,9 @@ export class MenuModal {
       this.root.querySelector('#m-open-lobby')?.addEventListener('click', () => {
         this.cb.onOpenLobby();
       });
+      this.root.querySelector('#m-open-cuerack')?.addEventListener('click', () => {
+        this.cb.onOpenCueRack('menu', draft);
+      });
       this.root.querySelector('#m-lang')?.addEventListener('click', () => {
         draft.language = draft.language === 'zh' ? 'en' : 'zh';
         render();
@@ -728,6 +1000,10 @@ export class MenuModal {
             else if (field === 'raceTo') draft.raceTo = Number(val) as RaceTarget;
             else if (field === 'strokeMode') draft.strokeMode = val as StrokeMode;
             else if (field === 'feltTheme') draft.feltTheme = val as FeltTheme;
+            else if (field === 'venueId') {
+              draft.venueId = val as VenueId;
+              this.cb.onSelectVenue(draft.venueId);
+            }
             else if (field === 'aimAssist') {
               draft.aimAssist = val as AimAssistLevel;
               draft.realismPreset = 'custom';
@@ -817,6 +1093,7 @@ export class MenuModal {
   }
 
   public showDecision(decision: PendingDecision, language: Language): void {
+    this.disposeCuePreview();
     const zh = language === 'zh';
     this.root.classList.add('visible');
     this.root.innerHTML = `
@@ -862,6 +1139,7 @@ export class MenuModal {
     nextLabelEn?: string;
     summaryStats?: Array<{ labelZh: string; labelEn: string; value: string }>;
   }): void {
+    this.disposeCuePreview();
     const zh = params.language === 'zh';
     const statsHtml =
       params.summaryStats && params.summaryStats.length > 0
@@ -911,6 +1189,7 @@ export class MenuModal {
     });
   }
   public showSetupsModal(setups: SavedTableSetup[], language: Language): void {
+    this.disposeCuePreview();
     const zh = language === 'zh';
     this.root.classList.add('visible');
     this.root.innerHTML = `
@@ -1007,6 +1286,7 @@ export class MenuModal {
     nextDrillId: string | null;
     language: Language;
   }): void {
+    this.disposeCuePreview();
     const zh = params.language === 'zh';
     const starsStr = '★'.repeat(params.starsEarned) + '☆'.repeat(Math.max(0, 3 - params.starsEarned));
     this.root.classList.add('visible');

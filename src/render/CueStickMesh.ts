@@ -1,5 +1,154 @@
 import * as THREE from 'three';
-import type { CueType, GameMode } from '../types/game';
+import type { CueModelId, CueType, GameMode } from '../types/game';
+import {
+  resolveCueModelSpec,
+  type CueButtStyle,
+  type CueShaftStyle,
+  type CueWrapStyle,
+} from '../physics/cueKit';
+import { createCueButtTexture, createCueShaftTexture, createCueWrapTexture } from './ProceduralTextures';
+
+const shaftTextureCache = new Map<CueShaftStyle, THREE.CanvasTexture>();
+const buttTextureCache = new Map<CueButtStyle, THREE.CanvasTexture>();
+const wrapTextureCache = new Map<Exclude<CueWrapStyle, 'wrapless'>, THREE.CanvasTexture>();
+
+function getCachedShaftTexture(style: CueShaftStyle): THREE.CanvasTexture {
+  let tex = shaftTextureCache.get(style);
+  if (!tex) {
+    tex = createCueShaftTexture(style);
+    shaftTextureCache.set(style, tex);
+  }
+  return tex;
+}
+
+function getCachedButtTexture(style: CueButtStyle): THREE.CanvasTexture {
+  let tex = buttTextureCache.get(style);
+  if (!tex) {
+    tex = createCueButtTexture(style);
+    buttTextureCache.set(style, tex);
+  }
+  return tex;
+}
+
+function getCachedWrapTexture(style: Exclude<CueWrapStyle, 'wrapless'>): THREE.CanvasTexture {
+  let tex = wrapTextureCache.get(style);
+  if (!tex) {
+    tex = createCueWrapTexture(style);
+    wrapTextureCache.set(style, tex);
+  }
+  return tex;
+}
+
+export function disposeCueMeshes(group: THREE.Group): void {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    child.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+  }
+}
+
+/**
+ * Shared hybrid procedural 3D cue builder (cached Canvas cylindrical PBR textures + true 3D metal/ferrule rings).
+ * Used both by in-game CueStickMesh (tip anchored at x=0 extending along -X) and CuePreviewStage (centered).
+ */
+export function populateCueModelPivot(
+  targetPivot: THREE.Group,
+  modelId: CueModelId,
+  opts?: { radiusScale?: number; centered?: boolean; castShadow?: boolean }
+): void {
+  disposeCueMeshes(targetPivot);
+  const spec = resolveCueModelSpec(modelId);
+  const rScale = opts?.radiusScale ?? 1.0;
+  const castShadow = opts?.castShadow ?? true;
+
+  const isJump = spec.type === 'jump_cue';
+  const tipLen = 0.007 * (rScale > 1.2 ? 1.5 : 1.0);
+  const ferruleLen = spec.ferruleLenMeters * (rScale > 1.2 ? 1.35 : 1.0);
+  const shaftLen = isJump ? 0.62 : 0.71;
+  const jointLen = 0.016 * (rScale > 1.2 ? 1.4 : 1.0);
+  const forearmLen = isJump ? 0.16 : 0.26;
+  const wrapLen = isJump ? 0.16 : 0.3;
+  const buttSleeveLen = isJump ? 0.07 : 0.12;
+  const buttRingLen = 0.014;
+  const bumperLen = 0.02;
+  const totalLen =
+    tipLen + ferruleLen + shaftLen + jointLen + forearmLen + wrapLen + buttSleeveLen + buttRingLen + bumperLen;
+
+  const tipMat = new THREE.MeshStandardMaterial({
+    color: spec.tipHex,
+    roughness: spec.tipKind === 'phenolic' ? 0.24 : 0.84,
+    metalness: 0.04,
+  });
+  const ferruleMat = new THREE.MeshStandardMaterial({
+    color: spec.ferruleHex,
+    roughness: spec.ferruleMetalness > 0.5 ? 0.22 : 0.28,
+    metalness: spec.ferruleMetalness,
+  });
+  const shaftMat = new THREE.MeshStandardMaterial({
+    map: getCachedShaftTexture(spec.shaftStyle),
+    roughness: spec.shaftStyle === 'carbon' || spec.shaftStyle === 'graphite' ? 0.26 : 0.3,
+    metalness: spec.shaftStyle === 'carbon' || spec.shaftStyle === 'graphite' ? 0.16 : 0.04,
+  });
+  const jointMat = new THREE.MeshStandardMaterial({
+    color: spec.jointHex,
+    roughness: 0.2,
+    metalness: 0.88,
+  });
+  const buttMat = new THREE.MeshPhysicalMaterial({
+    map: getCachedButtTexture(spec.buttStyle),
+    roughness: 0.22,
+    metalness: 0.06,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.18,
+  });
+  const wrapMat =
+    spec.wrapStyle === 'wrapless'
+      ? buttMat
+      : new THREE.MeshStandardMaterial({
+          map: getCachedWrapTexture(spec.wrapStyle),
+          roughness: spec.wrapStyle === 'linen' ? 0.82 : 0.54,
+          metalness: 0.04,
+        });
+  const bumperMat = new THREE.MeshStandardMaterial({
+    color: 0x131315,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+
+  const radialSegs = rScale > 1.2 ? 28 : 20;
+  let x = opts?.centered ? totalLen * 0.5 : 0;
+  const addPart = (rFront: number, rBack: number, len: number, mat: THREE.Material): void => {
+    const geom = new THREE.CylinderGeometry(rFront * rScale, rBack * rScale, len, radialSegs);
+    geom.rotateZ(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.position.x = x - len * 0.5;
+    mesh.castShadow = castShadow;
+    targetPivot.add(mesh);
+    x -= len;
+  };
+
+  const tipR = spec.tipRadiusMeters;
+  const jointR = spec.type === 'break_cue' ? 0.0112 : 0.0104;
+  addPart(tipR * 0.92, tipR + 0.0004, tipLen, tipMat);
+  addPart(tipR + 0.0004, tipR + 0.0006, ferruleLen, ferruleMat);
+  addPart(tipR + 0.0006, jointR, shaftLen, shaftMat);
+  addPart(jointR, 0.0108, jointLen, jointMat);
+  if (spec.wrapStyle === 'wrapless') {
+    addPart(0.0108, 0.0156, forearmLen + wrapLen + buttSleeveLen, buttMat);
+  } else {
+    addPart(0.0108, 0.0132, forearmLen, buttMat);
+    addPart(0.0132, 0.0148, wrapLen, wrapMat);
+    addPart(0.0148, 0.0156, buttSleeveLen, buttMat);
+  }
+  addPart(0.0156, 0.0152, buttRingLen, jointMat);
+  addPart(0.0152, 0.0135, bumperLen, bumperMat);
+}
 
 export class CueStickMesh {
   public readonly group = new THREE.Group();
@@ -7,97 +156,29 @@ export class CueStickMesh {
   private currentStyleKey = '';
 
   constructor() {
-    this.setCueStyle('play_cue', 'chinese8', false);
+    this.setCueModel('classic_maple');
     this.group.add(this.stickPivot);
   }
 
-  public setCueStyle(cueType: CueType, mode: GameMode, lowDeflection: boolean = false): void {
-    const key = `${cueType}:${mode === 'snooker' ? 'snooker' : 'pool'}:${lowDeflection ? 'ld' : 'std'}`;
+  public setCueModel(modelId: CueModelId): void {
+    const key = `model:${modelId}`;
     if (key === this.currentStyleKey) return;
     this.currentStyleKey = key;
+    populateCueModelPivot(this.stickPivot, modelId, { radiusScale: 1.0, centered: false, castShadow: true });
+  }
 
-    while (this.stickPivot.children.length > 0) {
-      const child = this.stickPivot.children[0] as THREE.Mesh;
-      child.geometry?.dispose();
-      if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-      else child.material?.dispose();
-      this.stickPivot.remove(child);
-    }
-
-    const isSnooker = mode === 'snooker';
-    const isBreak = cueType === 'break_cue' && !isSnooker;
-    const isJump = cueType === 'jump_cue' && !isSnooker;
-
-    const tipMat = new THREE.MeshStandardMaterial({
-      color: isBreak ? 0xb86d28 : isJump ? 0x191a1d : 0x2a699e, // Amber phenolic Break / Dark phenolic Jump / Chalked blue Play
-      roughness: isBreak || isJump ? 0.25 : 0.85,
-      metalness: 0.04,
-    });
-    const ferruleMat = new THREE.MeshStandardMaterial({
-      color: isSnooker ? 0xd0a246 : isBreak ? 0x26211e : 0xf4efe2, // Brass Snooker ferrule / Black Break ferrule / Ivory Play
-      roughness: isSnooker ? 0.24 : 0.28,
-      metalness: isSnooker ? 0.85 : 0.05,
-    });
-    const shaftMat = new THREE.MeshStandardMaterial({
-      color: isBreak ? 0x292524 : lowDeflection ? 0x212328 : isSnooker ? 0xecd5a7 : 0xe2c391,
-      roughness: isBreak || lowDeflection ? 0.26 : 0.32,
-      metalness: isBreak || lowDeflection ? 0.14 : 0.04,
-    });
-    const jointMat = new THREE.MeshStandardMaterial({
-      color: isJump ? 0xcfd4da : 0xc89d4c, // Quick-release silver joint on Jump Cue
-      roughness: 0.22,
-      metalness: 0.86,
-    });
-    const buttMat = new THREE.MeshStandardMaterial({
-      color: isBreak ? 0x3b1f16 : isJump ? 0x1f2733 : 0x231713,
-      roughness: 0.22,
-      metalness: 0.08,
-    });
-    const wrapMat = new THREE.MeshStandardMaterial({
-      color: isBreak ? 0x121010 : 0x181514,
-      roughness: 0.72,
-      metalness: 0.04,
-    });
-
-    const addPart = (
-      rFront: number,
-      rBack: number,
-      len: number,
-      startX: number,
-      mat: THREE.Material
-    ): void => {
-      const geom = new THREE.CylinderGeometry(rFront, rBack, len, 20);
-      geom.rotateZ(-Math.PI / 2);
-      const mesh = new THREE.Mesh(geom, mat);
-      mesh.position.x = startX - len * 0.5;
-      mesh.castShadow = true;
-      this.stickPivot.add(mesh);
-    };
-
-    const tipR = isSnooker ? 0.0047 : isBreak ? 0.0066 : isJump ? 0.0064 : 0.0056;
-    const shaftLen = isJump ? 0.62 : 0.71;
-    const forearmLen = isJump ? 0.16 : 0.26;
-    const wrapLen = isJump ? 0.16 : 0.3;
-    const buttLen = isJump ? 0.07 : 0.12;
-
-    let x = 0;
-    addPart(tipR, tipR + 0.0005, 0.007, x, tipMat);
-    x -= 0.007;
-    addPart(tipR + 0.0005, tipR + 0.0007, isSnooker ? 0.012 : 0.022, x, ferruleMat);
-    x -= isSnooker ? 0.012 : 0.022;
-    addPart(tipR + 0.0007, isBreak ? 0.0112 : 0.0104, shaftLen, x, shaftMat);
-    x -= shaftLen;
-    addPart(isBreak ? 0.0112 : 0.0104, 0.0108, 0.016, x, jointMat);
-    x -= 0.016;
-    addPart(0.0108, 0.0132, forearmLen, x, buttMat);
-    x -= forearmLen;
-    addPart(0.0132, 0.0148, wrapLen, x, wrapMat);
-    x -= wrapLen;
-    addPart(0.0148, 0.0156, buttLen, x, buttMat);
-    x -= buttLen;
-    addPart(0.0156, 0.0152, 0.014, x, jointMat);
-    x -= 0.014;
-    addPart(0.0152, 0.0135, 0.02, x, wrapMat);
+  public setCueStyle(cueType: CueType, mode: GameMode, lowDeflection: boolean = false): void {
+    const fallbackId: CueModelId =
+      mode === 'snooker'
+        ? 'ash_heritage'
+        : cueType === 'break_cue'
+          ? 'thunder_break'
+          : cueType === 'jump_cue'
+            ? 'aero_jump'
+            : lowDeflection
+              ? 'pro_ld_maple'
+              : 'classic_maple';
+    this.setCueModel(fallbackId);
   }
   public updatePose(params: {
     visible: boolean;

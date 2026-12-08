@@ -6,8 +6,8 @@ import type {
   PlayerIndex,
   RaceTarget,
   TableConditionPreset,
+  VenueId,
 } from '../types/game';
-
 export interface CareerStopSpec {
   id: string;
   stopNumber: number;
@@ -20,6 +20,7 @@ export interface CareerStopSpec {
   breakFormat: BreakFormat;
   tableCondition: TableConditionPreset;
   feltTheme: FeltTheme;
+  venueId: VenueId;
   opponentTier: AIDifficulty;
   shotClock: boolean;
 }
@@ -37,6 +38,7 @@ export const CAREER_TOUR_STOPS: CareerStopSpec[] = [
     breakFormat: 'alternate',
     tableCondition: 'club',
     feltTheme: 'tournament_green',
+    venueId: 'walnut_parlor',
     opponentTier: 'novice',
     shotClock: false,
   },
@@ -52,6 +54,7 @@ export const CAREER_TOUR_STOPS: CareerStopSpec[] = [
     breakFormat: 'alternate',
     tableCondition: 'tournament',
     feltTheme: 'championship_blue',
+    venueId: 'brick_pool_hall',
     opponentTier: 'club',
     shotClock: false,
   },
@@ -67,6 +70,7 @@ export const CAREER_TOUR_STOPS: CareerStopSpec[] = [
     breakFormat: 'winner',
     tableCondition: 'pro_tight',
     feltTheme: 'burgundy',
+    venueId: 'skyline_loft',
     opponentTier: 'pro',
     shotClock: true,
   },
@@ -82,6 +86,7 @@ export const CAREER_TOUR_STOPS: CareerStopSpec[] = [
     breakFormat: 'alternate',
     tableCondition: 'pro_tight',
     feltTheme: 'snooker_emerald',
+    venueId: 'crucible_arena',
     opponentTier: 'master',
     shotClock: true,
   },

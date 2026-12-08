@@ -3,6 +3,8 @@ import type {
   AimAssistLevel,
   BallState,
   CameraMode,
+  CueModelId,
+  CueSlot,
   CueStrike,
   CueType,
   GameMode,
@@ -15,6 +17,7 @@ import type {
   SessionKind,
   TableSpec,
   TurnDecision,
+  VenueId,
 } from './types/game';
 import { createBallState, evaluateCloseBallState, FIXED_DT, PhysicsWorld } from './physics/PhysicsWorld';
 import { resolveTableSpec } from './physics/tableSpecs';
@@ -22,9 +25,13 @@ import {
   applyChalkWear,
   clampAimAssistForPreset,
   computeEffectiveSafeTipRadius,
+  DEFAULT_EQUIPPED_CUES,
   getLegalCuesForMode,
+  resolveActiveCueModelId,
+  sanitizeEquippedCues,
   type StrokeStraightnessResult,
 } from './physics/cueKit';
+import { DEFAULT_VENUE_ID, sanitizeVenueId } from './render/venueCatalog';
 import { computeMinCueElevationDeg } from './physics/cueClearance';
 import { AI_PERSONAS } from './ai/aiPersonas';
 import {
@@ -85,6 +92,8 @@ const DEFAULT_SETTINGS: GameSettings = {
   breakFormat: 'alternate',
   shotClockEnabled: false,
   feltTheme: 'tournament_green',
+  venueId: DEFAULT_VENUE_ID,
+  equippedCues: { ...DEFAULT_EQUIPPED_CUES },
   tableCondition: 'tournament',
   clothSpeedOverride: null,
   pocketTightnessOverride: null,
@@ -127,6 +136,8 @@ export class GameApp {
   private phaseBeforeMenu: GamePhase = 'AIMING';
   private hasActiveSession = false;
   private cameThroughLobby = false;
+  private activeVenueOverride: VenueId | null = null;
+  private cueRackOrigin: 'lobby' | 'menu' | null = null;
   private cameraBeforeLobby: { mode: CameraMode; aimYaw: number } = { mode: 'aim', aimYaw: 0 };
   private isBreakShotFlag = true;
   private cuePlacementX = -0.75;
@@ -194,9 +205,11 @@ export class GameApp {
     this.stats = this.loadStats();
     this.sound.setEnabled(this.settings.soundEnabled);
     this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
+    this.sound.setVenue(this.settings.venueId);
     this.raceMatch = createRaceMatch(this.settings.raceTo, this.settings.breakFormat);
 
     this.lounge = new LoungeScene(canvasContainer);
+    this.lounge.setVenue(this.settings.venueId);
     this.lounge.scene.add(this.aimAssist.group);
 
     this.hud = new HudOverlay(hudRoot, {
@@ -244,6 +257,7 @@ export class GameApp {
     this.modal = new MenuModal(modalRoot, {
       onApplySettings: (next, restart) => {
         if (restart) {
+          this.activeVenueOverride = null;
           this.hasActiveSession = true;
           this.cameThroughLobby = false;
           this.hud.setVisible(true);
@@ -264,10 +278,26 @@ export class GameApp {
         }
         this.previewLobbyMode(mode);
       },
+      onSelectVenue: (venueId) => this.selectVenue(venueId),
+      onEquipCueModel: (slot, modelId) => this.equipCueModel(slot, modelId),
+      onOpenCueRack: (origin, draft) => {
+        if (draft) {
+          if (!this.hasActiveSession) {
+            this.settings = { ...this.settings, ...draft, equippedCues: sanitizeEquippedCues(draft.equippedCues) };
+            this.saveSettings();
+          } else if (draft.language !== this.settings.language) {
+            this.settings.language = draft.language;
+            this.saveSettings();
+          }
+        }
+        this.openCueRack(origin);
+      },
+      onCloseCueRack: (origin) => this.closeCueRack(origin),
+      onPreviewCueStrike: (timbre) => this.sound.previewCueStrike(timbre),
       onOpenLobby: () => this.openLobby(),
       onOpenMenuTab: (tab, draft) => {
         if (!this.hasActiveSession) {
-          this.settings = { ...this.settings, ...draft };
+          this.settings = { ...this.settings, ...draft, equippedCues: sanitizeEquippedCues(draft.equippedCues) };
           this.sound.setEnabled(this.settings.soundEnabled);
           this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
           this.saveSettings();
@@ -357,6 +387,10 @@ export class GameApp {
       onToggleAimAssist: () => this.cycleAimAssist(),
       onToggleStrokeMode: () => this.toggleStrokeMode(),
       onToggleMenu: () => {
+        if (this.cueRackOrigin !== null) {
+          this.closeCueRack(this.cueRackOrigin);
+          return;
+        }
         if (this.phase === 'LOBBY') {
           if (this.hasActiveSession) this.resumeFromLobby();
         } else if (this.phase === 'MENU') {
@@ -394,20 +428,28 @@ export class GameApp {
   }
 
   private loadSettings(): GameSettings {
+    const normalize = (parsed: Record<string, unknown>): GameSettings => ({
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      venueId: sanitizeVenueId(parsed.venueId),
+      equippedCues: sanitizeEquippedCues(
+        parsed.equippedCues as Partial<Record<'poolPlay' | 'snookerPlay' | 'breakCue' | 'jumpCue', unknown>> | undefined
+      ),
+    });
     try {
       const rawV2 = localStorage.getItem(SETTINGS_KEY);
-      if (rawV2) return { ...DEFAULT_SETTINGS, ...JSON.parse(rawV2) };
+      if (rawV2) return normalize(JSON.parse(rawV2) as Record<string, unknown>);
       // Lossless migration from v1 settings
       const rawV1 = localStorage.getItem(LEGACY_SETTINGS_KEY);
       if (rawV1) {
-        const migrated = { ...DEFAULT_SETTINGS, ...JSON.parse(rawV1) };
+        const migrated = normalize(JSON.parse(rawV1) as Record<string, unknown>);
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
         return migrated;
       }
     } catch {
       // Ignore storage errors
     }
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, equippedCues: { ...DEFAULT_EQUIPPED_CUES } };
   }
 
   private saveSettings(): void {
@@ -488,7 +530,7 @@ export class GameApp {
     this.shotClock.resetForNewFrame(this.sessionKind === 'match' && this.settings.shotClockEnabled);
     // Smart auto-break: equip Break Cue on Chinese 8-Ball & 9-Ball breaks; Snooker stays Play Cue
     this.activeCue = this.settings.mode === 'snooker' ? 'play_cue' : 'break_cue';
-    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.syncCueStickVisual();
     this.sound.resetPocketCounts();
 
     const breaker = this.sessionKind === 'match' ? this.raceMatch.currentBreaker : 0;
@@ -522,6 +564,8 @@ export class GameApp {
 
   public getPublicState(): {
     mode: GameMode;
+    venueId: VenueId;
+    activeCueModelId: CueModelId;
     sessionKind: SessionKind;
     hasActiveSession: boolean;
     phase: GamePhase;
@@ -533,6 +577,8 @@ export class GameApp {
   } {
     return {
       mode: this.settings.mode,
+      venueId: this.getEffectiveVenueId(),
+      activeCueModelId: this.getActiveCueModelId(),
       sessionKind: this.sessionKind,
       hasActiveSession: this.hasActiveSession,
       phase: this.phase,
@@ -544,18 +590,86 @@ export class GameApp {
     };
   }
 
+  private getEffectiveVenueId(): VenueId {
+    return this.activeVenueOverride ?? this.settings.venueId;
+  }
+
+  private getActiveCueModelId(cueType: CueType = this.activeCue): CueModelId {
+    return resolveActiveCueModelId(cueType, this.settings.mode, this.settings.equippedCues);
+  }
+
+  private syncCueStickVisual(): void {
+    this.lounge.cueStick.setCueModel(this.getActiveCueModelId());
+  }
+
+  public selectVenue(venueId: VenueId): void {
+    const clean = sanitizeVenueId(venueId);
+    this.activeVenueOverride = null;
+    this.settings.venueId = clean;
+    this.saveSettings();
+    this.lounge.setVenue(clean);
+    this.sound.setVenue(clean);
+    if (this.phase !== 'LOBBY') {
+      this.syncHudNow();
+    }
+  }
+
+  public equipCueModel(slot: CueSlot, modelId: CueModelId): void {
+    this.settings.equippedCues = sanitizeEquippedCues({
+      ...this.settings.equippedCues,
+      [slot]: modelId,
+    });
+    this.saveSettings();
+    this.syncCueStickVisual();
+    if (this.phase !== 'LOBBY') {
+      this.syncHudNow();
+    }
+  }
+
+  public openCueRack(origin: 'lobby' | 'menu'): void {
+    this.cueRackOrigin = origin;
+    if (origin === 'menu' && this.phase !== 'MENU' && this.phase !== 'LOBBY') {
+      this.phaseBeforeMenu = this.phase;
+      this.phase = 'MENU';
+    }
+    this.controller.releaseLock();
+    this.modal.showCueRack({ ...this.settings, venueId: this.getEffectiveVenueId() }, origin);
+  }
+
+  public closeCueRack(origin: 'lobby' | 'menu'): void {
+    this.cueRackOrigin = null;
+    if (origin === 'lobby' || !this.hasActiveSession) {
+      this.openLobby(true);
+    } else if (this.cameThroughLobby) {
+      this.resumeFromLobby();
+    } else {
+      this.modal.hide();
+      this.phase = this.phaseBeforeMenu;
+      this.syncHudNow();
+    }
+  }
+
   public applySettings(next: GameSettings, restartFrame: boolean): void {
     const modeChanged = next.mode !== this.settings.mode;
     const feltChanged = next.feltTheme !== this.settings.feltTheme;
+    const nextVenue = sanitizeVenueId(next.venueId);
     const conditionChanged =
       next.tableCondition !== this.settings.tableCondition ||
       next.clothSpeedOverride !== this.settings.clothSpeedOverride ||
       next.pocketTightnessOverride !== this.settings.pocketTightnessOverride;
-    this.settings = { ...next };
+    this.settings = {
+      ...next,
+      venueId: nextVenue,
+      equippedCues: sanitizeEquippedCues(next.equippedCues),
+    };
+    const targetVenue = this.getEffectiveVenueId();
+    this.lounge.setVenue(targetVenue);
+    this.sound.setVenue(targetVenue);
     this.sound.setEnabled(this.settings.soundEnabled);
     this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
     this.shotClock.enabled = this.sessionKind === 'match' && this.settings.shotClockEnabled;
     this.saveSettings();
+    this.syncCueStickVisual();
     if (modeChanged) {
       this.initMode(this.settings.mode);
       return;
@@ -609,11 +723,17 @@ export class GameApp {
     this.cameraRig.walkDistance = spec.mode === 'snooker' ? 3.35 : 2.55;
   }
 
-  public openLobby(): void {
-    if (this.phase === 'LOBBY' && this.modal.isOpen()) return;
+  public openLobby(force: boolean = false): void {
+    if (!force && this.phase === 'LOBBY' && this.modal.isOpen() && this.cueRackOrigin === null) return;
+    this.cueRackOrigin = null;
     if (this.phase === 'REPLAYING') this.exitReplay();
     if (this.phase === 'FRAME_OVER') {
       this.hasActiveSession = false;
+      if (this.activeVenueOverride !== null) {
+        this.activeVenueOverride = null;
+        this.lounge.setVenue(this.settings.venueId);
+        this.sound.setVenue(this.settings.venueId);
+      }
       this.previewLobbyMode(this.settings.mode);
     } else if (this.phase !== 'MENU' && this.phase !== 'LOBBY' && this.hasActiveSession) {
       this.phaseBeforeMenu = this.phase;
@@ -637,10 +757,15 @@ export class GameApp {
     this.cameraRig.setMode('walk', this.world.spec, this.world.getCueBall(), prevWalkYaw);
     this.cameraRig.walkPitchDeg = 28;
     this.cameraRig.walkDistance = this.world.spec.mode === 'snooker' ? 3.35 : 2.55;
-    this.modal.showLobby(this.settings, this.stats, this.hasActiveSession, {
-      drillStars: this.practiceManager.getAllDrillStars(),
-      clearedCareerStops: this.careerTour.getProgress().clearedStopIds,
-    });
+    this.modal.showLobby(
+      { ...this.settings, venueId: this.getEffectiveVenueId() },
+      this.stats,
+      this.hasActiveSession,
+      {
+        drillStars: this.practiceManager.getAllDrillStars(),
+        clearedCareerStops: this.careerTour.getProgress().clearedStopIds,
+      }
+    );
   }
 
   public resumeFromLobby(): void {
@@ -665,6 +790,8 @@ export class GameApp {
   }
 
   public startQuickMatch(next: GameSettings): void {
+    this.cueRackOrigin = null;
+    this.activeVenueOverride = null;
     this.hasActiveSession = true;
     this.cameThroughLobby = false;
     this.hud.setVisible(true);
@@ -678,25 +805,34 @@ export class GameApp {
   }
 
   private openMenu(initialTab: MenuTab = 'match'): void {
-    if (this.phase === 'MENU') return;
+    if (this.phase === 'MENU' && this.cueRackOrigin === null) return;
+    this.cueRackOrigin = null;
     if (this.phase !== 'LOBBY') {
       this.phaseBeforeMenu = this.phase;
     }
     this.phase = 'MENU';
     this.controller.releaseLock();
-    this.modal.showMenu(this.settings, this.stats, this.hasActiveSession, {
-      initialTab,
-      drillStars: this.practiceManager.getAllDrillStars(),
-      savedSetups: this.practiceManager.getSavedSetups(),
-      clearedCareerStops: this.careerTour.getProgress().clearedStopIds,
-    });
+    this.modal.showMenu(
+      { ...this.settings, venueId: this.getEffectiveVenueId() },
+      this.stats,
+      this.hasActiveSession,
+      {
+        initialTab,
+        drillStars: this.practiceManager.getAllDrillStars(),
+        savedSetups: this.practiceManager.getSavedSetups(),
+        clearedCareerStops: this.careerTour.getProgress().clearedStopIds,
+      }
+    );
   }
 
   public startCareerStop(stopId: string, baseSettings?: GameSettings): void {
     const stop = CAREER_TOUR_STOPS.find((s) => s.id === stopId);
     if (!stop) return;
+    // Preserve player's saved free-play venueId; apply Career venue strictly as session override
+    const savedVenue = this.settings.venueId;
     const next: GameSettings = {
       ...(baseSettings ?? this.settings),
+      venueId: savedVenue,
       mode: stop.mode,
       opponentType: 'ai',
       aiDifficulty: stop.opponentTier,
@@ -708,6 +844,8 @@ export class GameApp {
       feltTheme: stop.feltTheme,
       shotClockEnabled: stop.shotClock,
     };
+    this.cueRackOrigin = null;
+    this.activeVenueOverride = stop.venueId;
     this.hasActiveSession = true;
     this.cameThroughLobby = false;
     this.hud.setVisible(true);
@@ -784,11 +922,20 @@ export class GameApp {
   }
 
   public startPractice(next?: GameSettings): void {
+    this.cueRackOrigin = null;
+    this.activeVenueOverride = null;
     if (next && next.mode) {
-      this.settings = { ...this.settings, ...next };
+      this.settings = {
+        ...this.settings,
+        ...next,
+        venueId: sanitizeVenueId(next.venueId),
+        equippedCues: sanitizeEquippedCues(next.equippedCues),
+      };
       this.sound.setEnabled(this.settings.soundEnabled);
       this.saveSettings();
     }
+    this.lounge.setVenue(this.settings.venueId);
+    this.sound.setVenue(this.settings.venueId);
     this.sessionKind = 'practice';
     this.activeDrill = null;
     this.drillRun = null;
@@ -799,11 +946,21 @@ export class GameApp {
   public startDrill(drillId: string, next?: GameSettings): void {
     const drill = getDrillById(drillId);
     if (!drill) return;
+    this.cueRackOrigin = null;
+    this.activeVenueOverride = null;
     if (next && next.language) {
-      this.settings = { ...this.settings, ...next, mode: drill.mode };
+      this.settings = {
+        ...this.settings,
+        ...next,
+        venueId: sanitizeVenueId(next.venueId),
+        equippedCues: sanitizeEquippedCues(next.equippedCues),
+        mode: drill.mode,
+      };
     } else {
       this.settings = { ...this.settings, mode: drill.mode };
     }
+    this.lounge.setVenue(this.settings.venueId);
+    this.sound.setVenue(this.settings.venueId);
     this.sound.setEnabled(this.settings.soundEnabled);
     this.saveSettings();
 
@@ -832,7 +989,7 @@ export class GameApp {
     this.controller.cancelStroke();
     this.cueFollowThrough = null;
     this.activeCue = layout.preferredCue;
-    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.syncCueStickVisual();
     if (typeof layout.preferredElevationDeg === 'number') {
       this.controller.setElevation(layout.preferredElevationDeg);
     }
@@ -852,6 +1009,10 @@ export class GameApp {
   }
 
   private loadSavedSetup(setup: SavedTableSetup): void {
+    this.cueRackOrigin = null;
+    this.activeVenueOverride = null;
+    this.lounge.setVenue(this.settings.venueId);
+    this.sound.setVenue(this.settings.venueId);
     this.hasActiveSession = true;
     this.cameThroughLobby = false;
     this.hud.setVisible(true);
@@ -882,7 +1043,7 @@ export class GameApp {
     this.controller.resetSpinAndElevation();
     this.controller.state.yaw = setup.aimYaw;
     this.activeCue = 'play_cue';
-    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.syncCueStickVisual();
     this.phase = 'AIMING';
     this.cameraRig.snapToAim(this.world.getCueBall(), setup.aimYaw, this.world.spec);
     this.syncHudNow();
@@ -901,7 +1062,7 @@ export class GameApp {
     this.controller.setElevation(snap.elevationDeg);
     this.controller.setPowerLimit(snap.powerLimit);
     this.activeCue = snap.activeCue;
-    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.syncCueStickVisual();
     this.phase = 'AIMING';
     this.cameraRig.snapToAim(this.world.getCueBall(), snap.aimYaw, this.world.spec);
     this.syncHudNow();
@@ -1065,7 +1226,7 @@ export class GameApp {
     if (legal.length <= 1) return;
     const idx = legal.indexOf(this.activeCue);
     this.activeCue = legal[(idx + 1) % legal.length];
-    this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+    this.syncCueStickVisual();
     this.syncHudNow();
   }
 
@@ -1319,8 +1480,11 @@ export class GameApp {
       : this.isBreakShotFlag && this.settings.mode !== 'snooker'
         ? 'break_cue'
         : 'play_cue';
+    const activeModelForShot: CueModelId = isHumanShot
+      ? this.getActiveCueModelId(activeCueForShot)
+      : resolveActiveCueModelId(activeCueForShot, this.settings.mode);
     const safeTipR = isHumanShot
-      ? computeEffectiveSafeTipRadius(this.chalkLevel, activeCueForShot)
+      ? computeEffectiveSafeTipRadius(this.chalkLevel, activeCueForShot, activeModelForShot)
       : 0.78;
 
     const strikePayload: CueStrike = {
@@ -1330,10 +1494,10 @@ export class GameApp {
       tipX,
       tipY,
       cueType: activeCueForShot,
+      cueModelId: activeModelForShot,
       safeTipRadius: safeTipR,
       enforceDoubleHit: isHumanShot ? this.settings.enforceDoubleHit : false,
     };
-
     // Capture deterministic replay & practice undo snapshot BEFORE mutating physics world
     const initialBallsSnapshot = this.world.balls.map((b) => ({ ...b }));
     if (isHumanShot && this.sessionKind !== 'match') {
@@ -1362,7 +1526,9 @@ export class GameApp {
         tipX,
         tipY,
         this.settings.chalkWearMode,
-        activeCueForShot
+        activeCueForShot,
+        false,
+        activeModelForShot
       );
       if (straightness && this.settings.strokeStraightness !== 'off') {
         const absDeg = Math.abs(straightness.errorDeg);
@@ -1416,7 +1582,7 @@ export class GameApp {
     if (this.sessionKind === 'practice') {
       if (this.activeCue === 'break_cue' || this.activeCue === 'jump_cue') {
         this.activeCue = 'play_cue';
-        this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+        this.syncCueStickVisual();
       }
       const cue = this.world.getCueBall();
       if (!cue || !cue.active || cue.pocketed) {
@@ -1485,7 +1651,7 @@ export class GameApp {
     // Auto-return to Play Cue after Break or Jump shots so player never miscues on the next shot
     if (this.activeCue === 'break_cue' || this.activeCue === 'jump_cue') {
       this.activeCue = 'play_cue';
-      this.lounge.cueStick.setCueStyle(this.activeCue, this.settings.mode, false);
+      this.syncCueStickVisual();
     }
     const shooter = this.engine.activePlayer;
     const pottedCount = events.pottedBalls.length;
@@ -1732,7 +1898,7 @@ export class GameApp {
       touchingBallIds: closeState?.touchingBallIds ?? [],
       activeCue: this.activeCue,
       chalkLevel: this.chalkLevel,
-      safeTipRadius: computeEffectiveSafeTipRadius(this.chalkLevel, this.activeCue),
+      safeTipRadius: computeEffectiveSafeTipRadius(this.chalkLevel, this.activeCue, this.getActiveCueModelId()),
       showJumpPrompt,
       straightnessBadge: this.straightnessToast
         ? {
@@ -2020,6 +2186,8 @@ export class GameApp {
           speed: powerNormToSpeed(activePower),
           tipX: this.controller.state.tipX,
           tipY: this.controller.state.tipY,
+          cueType: this.activeCue,
+          cueModelId: this.getActiveCueModelId(),
         },
         this.settings.aimAssist,
         true,

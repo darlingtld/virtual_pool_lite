@@ -97,7 +97,7 @@ export class AimAssistOverlay {
     this.group.visible = true;
 
     // Cache check to avoid re-running rollout when camera/aim is stationary
-    const sig = `${level}:${cue.x.toFixed(5)},${cue.z.toFixed(5)}:${strike.yaw.toFixed(6)}:${strike.elevationDeg.toFixed(2)}:${strike.speed.toFixed(2)}:${strike.tipX.toFixed(3)}:${strike.tipY.toFixed(3)}`;
+    const sig = `${level}:${strike.cueType ?? ''}:${strike.cueModelId ?? ''}:${cue.x.toFixed(5)},${cue.z.toFixed(5)}:${strike.yaw.toFixed(6)}:${strike.elevationDeg.toFixed(2)}:${strike.speed.toFixed(2)}:${strike.tipX.toFixed(3)}:${strike.tipY.toFixed(3)}`;
     if (sig === this.lastSignature) {
       this.applyLegalityColors(this.lastInfo.firstContactBallId, legalTargetIds);
       return this.lastInfo;
