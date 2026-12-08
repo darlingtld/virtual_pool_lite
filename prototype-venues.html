@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PROTOTYPE — Five-Venue Art Direction & Lighting</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { width: 100%; height: 100%; overflow: hidden; background: #0e0a08; color: #f3ede2; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif; }
+      #canvas-host { position: fixed; inset: 0; }
+      #canvas-host canvas { display: block; width: 100%; height: 100%; }
+      .proto-badge {
+        position: fixed; top: 14px; left: 16px; z-index: 20;
+        background: rgba(18, 13, 10, 0.84); border: 1px solid rgba(242, 207, 131, 0.45);
+        border-radius: 12px; padding: 10px 14px; backdrop-filter: blur(10px);
+        max-width: 390px; pointer-events: none;
+      }
+      .proto-tag { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; color: #ffbf5e; text-transform: uppercase; }
+      .proto-title { font-size: 16px; font-weight: 700; color: #f6e7c4; margin-top: 2px; }
+      .proto-meta { font-size: 11.5px; color: #c7bba8; margin-top: 4px; line-height: 1.45; }
+      .proto-controls-top {
+        position: fixed; top: 14px; right: 16px; z-index: 20;
+        display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 560px;
+      }
+      .ctrl-pill {
+        background: rgba(18, 13, 10, 0.82); border: 1px solid rgba(255, 255, 255, 0.18);
+        color: #f3ede2; border-radius: 8px; padding: 6px 10px; font-size: 11.5px; font-weight: 600;
+        cursor: pointer; backdrop-filter: blur(8px);
+      }
+      .ctrl-pill:hover { border-color: #f2cf83; }
+      .ctrl-pill.active { background: rgba(217, 177, 102, 0.28); border-color: #f2cf83; color: #ffe5a3; }
+      .proto-switcher {
+        position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 30;
+        display: inline-flex; align-items: center; gap: 10px;
+        background: rgba(14, 10, 8, 0.92); border: 1.5px solid #f2cf83;
+        border-radius: 999px; padding: 7px 14px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+        backdrop-filter: blur(12px);
+      }
+      .sw-arrow {
+        background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.22);
+        color: #fff; border-radius: 999px; width: 28px; height: 28px; font-size: 14px; font-weight: 700;
+        cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      }
+      .sw-arrow:hover { background: rgba(242, 207, 131, 0.28); border-color: #f2cf83; }
+      .sw-label { font-size: 13px; font-weight: 700; color: #ffe6a8; min-width: 240px; text-align: center; }
+      .sw-sub { font-size: 11px; color: #b9ad99; margin-left: 6px; font-weight: 500; }
+    </style>
+  </head>
+  <body>
+    <div id="canvas-host"></div>
+    <div class="proto-badge" id="proto-info"></div>
+    <div class="proto-controls-top" id="proto-top"></div>
+    <div class="proto-switcher" id="proto-switcher">
+      <button class="sw-arrow" id="sw-prev" aria-label="Previous venue">←</button>
+      <div class="sw-label" id="sw-label"></div>
+      <button class="sw-arrow" id="sw-next" aria-label="Next venue">→</button>
+    </div>
+    <script type="module" src="/src/render/PROTOTYPE-venues.ts"></script>
+  </body>
+</html>
