@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createBallState, FIXED_DT, PhysicsWorld } from '../src/physics/PhysicsWorld';
+import { createBallState, evaluateCloseBallState, FIXED_DT, PhysicsWorld } from '../src/physics/PhysicsWorld';
 import { computeMinCueElevationDeg, getTableRailHeights } from '../src/physics/cueClearance';
 import { computeVP4StrokeSpeed } from '../src/input/CueController';
-import { TABLE_SPECS } from '../src/physics/tableSpecs';
+import { resolveTableSpec, TABLE_SPECS } from '../src/physics/tableSpecs';
 import { Chinese8BallEngine } from '../src/rules/Chinese8BallEngine';
 
 describe('PhysicsWorld 6-DOF billiards simulation', () => {
@@ -479,5 +479,151 @@ describe('VP4 mouse speed + backswing distance stroke kinematics', () => {
 
     const hardCapped = computeVP4StrokeSpeed(0.32, 3.8, 0.3);
     expect(hardCapped).toBeLessThan(1.3);
+  });
+});
+
+describe('Milestone 1: 3D Pocket Acceptance, Table Condition & Double-Hit', () => {
+  it('scales cloth friction, pocket mouths, shelves, and eJaw across Table Condition presets and overrides', () => {
+    const club = resolveTableSpec('nineBall', 'club');
+    const std = resolveTableSpec('nineBall', 'tournament');
+    const tight = resolveTableSpec('nineBall', 'pro_tight');
+
+    expect(club.muRoll).toBeGreaterThan(std.muRoll);
+    expect(tight.muRoll).toBeLessThan(std.muRoll);
+    expect(club.cornerMouth).toBeGreaterThan(std.cornerMouth);
+    expect(tight.cornerMouth).toBeCloseTo(0.102, 4);
+    expect(tight.pockets[0].shelfDepth).toBeGreaterThan(std.pockets[0].shelfDepth);
+    expect(tight.eJaw).toBeGreaterThan(club.eJaw);
+
+    // Independent semantic override: fast cloth on club pockets
+    const hybrid = resolveTableSpec('nineBall', 'club', 'fast', 'club');
+    expect(hybrid.muRoll).toBeCloseTo(tight.muRoll, 6);
+    expect(hybrid.cornerMouth).toBeCloseTo(club.cornerMouth, 6);
+  });
+
+  it('produces genuine 3D Lip Hang at dead-weight speed and clean 3D drop slightly faster', () => {
+    const spec = resolveTableSpec('nineBall', 'tournament');
+    const brPocket = spec.pockets[5]; // bottom-right corner (+x, +z)
+    const R = spec.ballRadius;
+
+    // Approach dead-center from 22cm before mouth line along (inX, inZ)
+    const runShot = (speed: number) => {
+      const world = new PhysicsWorld(spec);
+      const cue = createBallState({
+        id: 0,
+        number: 0,
+        kind: 'cue',
+        colorHex: 0xffffff,
+        x: brPocket.mouthX - brPocket.inX * 0.22,
+        z: brPocket.mouthZ - brPocket.inZ * 0.22,
+        radius: R,
+      });
+      world.reset([cue]);
+      world.applyCueStrike(0, {
+        yaw: Math.atan2(brPocket.inZ, brPocket.inX),
+        elevationDeg: 3,
+        speed,
+        tipX: 0,
+        tipY: 0,
+      });
+      world.simulateUntilRest(3000, FIXED_DT);
+      return world.getCueBall()!;
+    };
+
+    // Dead-weight ball crawls onto slate shelf and stops right near lip (Lip Hang: still active, not pocketed!)
+    // Accounting for 5/7 sliding-to-rolling spin-up from rest, ~0.31 m/s reaches the 44 mm corner shelf edge
+    const hung = runShot(0.31);
+    expect(hung.pocketed).toBe(false);
+    expect(hung.active).toBe(true);
+    const depthHung = (hung.x - brPocket.mouthX) * brPocket.inX + (hung.z - brPocket.mouthZ) * brPocket.inZ;
+    expect(depthHung).toBeGreaterThan(0.01);
+
+    // Firm medium shot crosses lip and completes full 3D drop to y <= -75 mm
+    const dropped = runShot(1.4);
+    expect(dropped.pocketed).toBe(true);
+    expect(dropped.y).toBeLessThanOrEqual(-0.075);
+  });
+
+  it('rejects fast off-center jaw strikes (Spit-Out) while accepting slow strokes cleanly', () => {
+    const spec = resolveTableSpec('chinese8', 'tournament');
+    const brPocket = spec.pockets[5];
+    const R = spec.ballRadius;
+    const perpX = -brPocket.inZ;
+    const perpZ = brPocket.inX;
+
+    // Angled off-center line hitting the tight rounded jaw of Chinese 8-Ball corner pocket
+    const testSpeed = (speed: number) => {
+      const world = new PhysicsWorld(spec);
+      const angRad = (10 * Math.PI) / 180;
+      const ux = brPocket.inX * Math.cos(angRad) + perpX * Math.sin(angRad);
+      const uz = brPocket.inZ * Math.cos(angRad) + perpZ * Math.sin(angRad);
+      const targetX = brPocket.mouthX + perpX * 0.013;
+      const targetZ = brPocket.mouthZ + perpZ * 0.013;
+      const startX = targetX - ux * 0.25;
+      const startZ = targetZ - uz * 0.25;
+      const ball = createBallState({
+        id: 0,
+        number: 0,
+        kind: 'cue',
+        colorHex: 0xffffff,
+        x: startX,
+        z: startZ,
+        radius: R,
+      });
+      world.reset([ball]);
+      const yaw = Math.atan2(targetZ - startZ, targetX - startX);
+      world.applyCueStrike(0, { yaw, elevationDeg: 3, speed, tipX: 0, tipY: 0 });
+      const ev = world.simulateUntilRest(3000, FIXED_DT);
+      return { ball: world.getCueBall()!, ev };
+    };
+
+    const fast = testSpeed(4.6);
+    expect(fast.ball.pocketed).toBe(false); // Spit-out back onto playing bed!
+    expect(Math.abs(fast.ball.x)).toBeLessThanOrEqual(spec.halfL + 0.02);
+    expect(fast.ev.impacts.some((i) => i.type === 'jaw')).toBe(true);
+
+    const slow = testSpeed(1.1);
+    expect(slow.ball.pocketed).toBe(true); // Exact same line at slow speed drops cleanly!
+  });
+
+  it('detects Double-Hit hazard for close non-frozen balls, clears on elevation/cut, and marks Frozen/Touching balls', () => {
+    const spec = TABLE_SPECS.chinese8;
+    const R = spec.ballRadius;
+
+    // 1. 3 mm gap straight ahead -> Double-Hit hazard at flat 3 deg, cleared at 40 deg or 50 deg cut
+    const cue = createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: 0, z: 0, radius: R });
+    const obClose = createBallState({
+      id: 1,
+      number: 1,
+      kind: 'solid',
+      colorHex: 0xf4c542,
+      x: 2 * R + 0.003,
+      z: 0,
+      radius: R,
+    });
+    const flatRisk = evaluateCloseBallState([cue, obClose], 0, 0, 3, spec);
+    expect(flatRisk.touchingBallIds).toHaveLength(0);
+    expect(flatRisk.doubleHitHazard).not.toBeNull();
+    expect(flatRisk.doubleHitHazard!.minSafeElevDeg).toBeGreaterThanOrEqual(30);
+
+    const elevatedSafe = evaluateCloseBallState([cue, obClose], 0, 0, 42, spec);
+    expect(elevatedSafe.doubleHitHazard).toBeNull();
+
+    const cutSafe = evaluateCloseBallState([cue, obClose], 0, (50 * Math.PI) / 180, 3, spec);
+    expect(cutSafe.doubleHitHazard).toBeNull();
+
+    // 2. Frozen / Touching Ball (gap <= 0.5 mm) -> recorded in touchingBallIds, NOT a Double-Hit hazard
+    const obFrozen = createBallState({
+      id: 2,
+      number: 2,
+      kind: 'solid',
+      colorHex: 0x1c59a8,
+      x: 2 * R + 0.0002,
+      z: 0,
+      radius: R,
+    });
+    const frozenState = evaluateCloseBallState([cue, obFrozen], 0, 0, 3, spec);
+    expect(frozenState.touchingBallIds).toContain(2);
+    expect(frozenState.doubleHitHazard).toBeNull();
   });
 });

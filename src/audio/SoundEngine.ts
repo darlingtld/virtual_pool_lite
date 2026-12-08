@@ -27,6 +27,11 @@ export class SoundEngine {
   private activeVoices = 0;
   private readonly maxVoices = 16;
   private readonly lastPairTime = new Map<string, number>();
+  private pocketCounts: number[] = [0, 0, 0, 0, 0, 0];
+
+  public resetPocketCounts(): void {
+    this.pocketCounts = [0, 0, 0, 0, 0, 0];
+  }
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -267,8 +272,11 @@ export class SoundEngine {
         case 'jaw':
           this.playCushionThud(imp.speed, true, pan);
           break;
+        case 'liner':
+          this.playLinerThud(imp.speed, pan);
+          break;
         case 'pocket':
-          this.playPocketDrop(imp.speed, pan);
+          this.playPocketDrop(imp.speed, pan, imp.pocketIndex ?? -1);
           break;
       }
     }
@@ -490,45 +498,110 @@ export class SoundEngine {
     // 1. Tight damped low-end rubber/slate compression thump
     const thump = ctx.createOscillator();
     thump.type = 'sine';
-    thump.frequency.setValueAtTime(isJaw ? 165 : 108, now);
-    thump.frequency.exponentialRampToValueAtTime(isJaw ? 78 : 52, now + 0.055);
+    thump.frequency.setValueAtTime(isJaw ? 185 : 108, now);
+    thump.frequency.exponentialRampToValueAtTime(isJaw ? 88 : 52, now + 0.048);
     const tg = ctx.createGain();
-    tg.gain.setValueAtTime(amp * (isJaw ? 0.38 : 0.48), now);
-    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
+    tg.gain.setValueAtTime(amp * (isJaw ? 0.34 : 0.48), now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + (isJaw ? 0.052 : 0.068));
     thump.connect(tg);
     tg.connect(out);
     thump.start(now);
     thump.stop(now + 0.075);
 
-    // 2. Walnut rail cabinet knock + cloth compression noise (makes it sound real, not sine-wave!)
+    // 2. Walnut rail cabinet knock (or crisp mid-high rigid hard-rubber jaw facing rattle: 1.1–2.4 kHz!)
     if (this.noiseBuffer) {
       const knock = ctx.createBufferSource();
       knock.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = isJaw ? 420 + norm * 220 : 260 + norm * 160;
-      bp.Q.value = isJaw ? 2.1 : 1.4;
+      bp.frequency.value = isJaw ? 1280 + norm * 1050 : 260 + norm * 160;
+      bp.Q.value = isJaw ? 2.8 : 1.4;
       const kg = ctx.createGain();
-      kg.gain.setValueAtTime(amp * 0.56, now);
-      kg.gain.exponentialRampToValueAtTime(0.001, now + (isJaw ? 0.032 : 0.048));
+      kg.gain.setValueAtTime(amp * (isJaw ? 0.62 : 0.56), now);
+      kg.gain.exponentialRampToValueAtTime(0.001, now + (isJaw ? 0.024 : 0.048));
       knock.connect(bp);
       bp.connect(kg);
       kg.connect(out);
       knock.start(now, Math.random() * 0.8, 0.065);
     }
+
+    // 3. Subtle crisp facing click on fast jaw impacts (makes rattle/spit-out unmistakable)
+    if (isJaw && norm > 0.28 && this.impulseClickBuffer) {
+      const click = ctx.createBufferSource();
+      click.buffer = this.impulseClickBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1850 + norm * 550;
+      bp.Q.value = 1.8;
+      const cg = ctx.createGain();
+      cg.gain.value = amp * 0.42;
+      click.connect(bp);
+      bp.connect(cg);
+      cg.connect(out);
+      click.start(now);
+    }
   }
 
   /**
-   * Realistic multi-bounce leather drop pocket rattle
+   * Damped broadband leather/rubber pocket back-liner thud (120–380 Hz)
    */
-  private playPocketDrop(speed: number, pan: number): void {
+  private playLinerThud(speed: number, pan: number): void {
+    const ctx = this.ctx!;
+    const out = this.createPannedOutput(pan);
+    const now = ctx.currentTime;
+    const norm = Math.min(1.0, speed / 4.8);
+    const amp = Math.pow(norm, 0.75);
+    if (amp < 0.03) return;
+    this.trackVoice(0.085);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(145 + norm * 45, now);
+    osc.frequency.exponentialRampToValueAtTime(58, now + 0.055);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(amp * 0.48, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    osc.connect(og);
+    og.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.072);
+
+    if (this.noiseBuffer) {
+      const slap = ctx.createBufferSource();
+      slap.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 210 + norm * 165;
+      bp.Q.value = 1.1;
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(amp * 0.58, now);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
+      slap.connect(bp);
+      bp.connect(sg);
+      sg.connect(out);
+      slap.start(now, Math.random() * 0.8, 0.07);
+    }
+  }
+
+  /**
+   * Realistic multi-bounce leather drop pocket rattle + pocket-chute multi-ball clacks
+   */
+  private playPocketDrop(speed: number, pan: number, pocketIndex: number): void {
     const ctx = this.ctx!;
     const out = this.createPannedOutput(pan);
     const now = ctx.currentTime;
     const amp = Math.min(0.85, Math.max(0.28, speed / 3.8));
-    this.trackVoice(0.32);
+    this.trackVoice(0.36);
 
-    // Sequence of 3 damped leather-liner + pocket-cup bounces
+    const existingBalls =
+      pocketIndex >= 0 && pocketIndex < this.pocketCounts.length
+        ? this.pocketCounts[pocketIndex]
+        : 0;
+    if (pocketIndex >= 0 && pocketIndex < this.pocketCounts.length) {
+      this.pocketCounts[pocketIndex] += 1;
+    }
+
+    // Sequence of damped leather-liner + pocket-cup bounces
     const bounces: Array<[number, number, number]> = [
       [0.0, 290, 0.48],
       [0.068 + Math.random() * 0.018, 210, 0.34],
@@ -537,8 +610,6 @@ export class SoundEngine {
 
     for (const [delay, freq, weight] of bounces) {
       const t = now + delay;
-
-      // Dull hollow leather/wood thump
       const osc = ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq * 0.65, t);
@@ -551,7 +622,6 @@ export class SoundEngine {
       osc.start(t);
       osc.stop(t + 0.065);
 
-      // Leather slap / pocket net rustle
       if (this.noiseBuffer) {
         const n = ctx.createBufferSource();
         n.buffer = this.noiseBuffer;
@@ -566,6 +636,27 @@ export class SoundEngine {
         bp.connect(ng);
         ng.connect(out);
         n.start(t, Math.random() * 0.8, 0.08);
+      }
+    }
+
+    // If balls are already sitting in this pocket's drop basket/chute, layer 1-2 attenuated phenolic clacks!
+    if (existingBalls > 0 && this.impulseClickBuffer) {
+      const chuteDelays = existingBalls >= 2 ? [0.09, 0.17] : [0.092];
+      for (let ci = 0; ci < chuteDelays.length; ci++) {
+        const t = now + chuteDelays[ci] + Math.random() * 0.015;
+        const cAmp = amp * (ci === 0 ? 0.34 : 0.2);
+        const imp = ctx.createBufferSource();
+        imp.buffer = this.impulseClickBuffer;
+        imp.playbackRate.value = 0.94 + Math.random() * 0.08;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 3400; // slightly muffled inside recessed leather basket
+        const g = ctx.createGain();
+        g.gain.value = cAmp;
+        imp.connect(lp);
+        lp.connect(g);
+        g.connect(out);
+        imp.start(t);
       }
     }
   }

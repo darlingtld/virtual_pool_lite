@@ -305,6 +305,10 @@ export class Chinese8BallEngine implements RuleEngine {
       foulReasonsZh.push('目标球跳出台面');
       foulReasonsEn.push('Ball jumped off table');
     }
+    if (events.doubleHitFoul) {
+      foulReasonsZh.push('连击犯规');
+      foulReasonsEn.push('Double-Hit foul');
+    }
     const isFoul = foulReasonsZh.length > 0;
 
     // 3. Check 8-ball outcomes

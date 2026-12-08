@@ -342,9 +342,34 @@ export class SnookerEngine implements RuleEngine {
         registerFoul(jb?.points ?? 4, '球跳出台面', 'Ball forced off table');
       }
     }
+    // WPBSA Touching Ball rule: if cue ball touches a ball on at address, playing away without moving it
+    // automatically counts as legal first contact; pushing/moving the touching ball is a foul.
+    const touchingOnBall = (events.touchingBallIds ?? [])
+      .map((id) => balls.find((b) => b.id === id))
+      .find(
+        (tb): tb is BallState =>
+          tb !== undefined &&
+          ((wasFreeBall && freeBallId !== null && tb.id === freeBallId) ||
+            this.isBallOn(tb, activeNominatedColor))
+      );
+
+    if (touchingOnBall && events.touchingBallMoved) {
+      registerFoul(
+        touchingOnBall.points,
+        `推动贴球犯规 (${this.ballNameZh(touchingOnBall)})`,
+        `Push foul on touching ball (${this.ballNameEn(touchingOnBall)})`
+      );
+    }
+
+    if (events.doubleHitFoul) {
+      registerFoul(ballOnValue, '连击犯规 (Double-Hit)', 'Double-Hit foul');
+    }
 
     if (!firstContactBall) {
-      registerFoul(ballOnValue, '未击中目标球', 'Missed ball on');
+      // Playing away cleanly from a touching ball on satisfies first-contact requirement!
+      if (!touchingOnBall) {
+        registerFoul(ballOnValue, '未击中目标球', 'Missed ball on');
+      }
     } else {
       let legalFirst = false;
       if (wasFreeBall) {
@@ -362,7 +387,6 @@ export class SnookerEngine implements RuleEngine {
         );
       }
     }
-
     // Check potted balls legality
     for (const pb of pottedBallObjects) {
       const legalPot =

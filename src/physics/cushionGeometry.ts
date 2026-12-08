@@ -1,4 +1,4 @@
-import type { TableSpec } from '../types/game';
+import type { PocketSpec, TableSpec } from '../types/game';
 
 export interface RailSegment {
   ax: number;
@@ -9,8 +9,8 @@ export interface RailSegment {
   nx: number;
   nz: number;
   kind: 'rail' | 'bevel';
+  pocketIndex: number;
 }
-
 export interface JawCircle {
   cx: number;
   cz: number;
@@ -40,10 +40,11 @@ function makeSegment(
   bz: number,
   nx: number,
   nz: number,
-  kind: 'rail' | 'bevel'
+  kind: 'rail' | 'bevel',
+  pocketIndex: number = -1
 ): RailSegment {
   const len = Math.hypot(nx, nz) || 1;
-  return { ax, az, bx, bz, nx: nx / len, nz: nz / len, kind };
+  return { ax, az, bx, bz, nx: nx / len, nz: nz / len, kind, pocketIndex };
 }
 
 export function buildCushionGeometry(spec: TableSpec): CushionGeometry {
@@ -84,24 +85,19 @@ export function buildCushionGeometry(spec: TableSpec): CushionGeometry {
     if (jawProfile === 'beveled') {
       // Corner bevel angle: 142 deg from rail => 38 deg into pocket from rail direction
       const bevelAngle = (38 * Math.PI) / 180;
-      const bevelLen = 0.085;
+      // Extend bevel deeply into the pocket liner cup so fast balls cannot leak out the sides
+      const bevelLen = 0.135;
 
-      // Bevel 1 from C1 going into corner (+sx, +sz)
-      // Tangent direction from rail (+sx, 0) turned by bevelAngle toward +sz
       const d1x = sx * Math.cos(bevelAngle);
       const d1z = sz * Math.sin(bevelAngle);
-      // Inward normal into pocket mouth (pointing toward throat center)
-      // Must have dot with (-sx, -sz) or throat direction: perpendicular to (d1x, d1z)
-      // Rail normal was (0, -sz), rotated by bevelAngle toward (-sx, 0):
       const n1x = sx * Math.sin(bevelAngle);
       const n1z = -sz * Math.cos(bevelAngle);
       const s1x = c1x + n1x * jawRadius;
       const s1z = c1z + n1z * jawRadius;
       segments.push(
-        makeSegment(s1x, s1z, s1x + d1x * bevelLen, s1z + d1z * bevelLen, n1x, n1z, 'bevel')
+        makeSegment(s1x, s1z, s1x + d1x * bevelLen, s1z + d1z * bevelLen, n1x, n1z, 'bevel', pocketIndex)
       );
 
-      // Bevel 2 from C2 going into corner (+sx, +sz)
       const d2x = sx * Math.sin(bevelAngle);
       const d2z = sz * Math.cos(bevelAngle);
       const n2x = -sx * Math.cos(bevelAngle);
@@ -109,7 +105,27 @@ export function buildCushionGeometry(spec: TableSpec): CushionGeometry {
       const s2x = c2x + n2x * jawRadius;
       const s2z = c2z + n2z * jawRadius;
       segments.push(
-        makeSegment(s2x, s2z, s2x + d2x * bevelLen, s2z + d2z * bevelLen, n2x, n2z, 'bevel')
+        makeSegment(s2x, s2z, s2x + d2x * bevelLen, s2z + d2z * bevelLen, n2x, n2z, 'bevel', pocketIndex)
+      );
+    } else {
+      // Rounded jaw profile (Chinese 8-Ball / Snooker): seal throat sleeve behind the jaw knuckles
+      const sleeveLen = 0.115;
+      const inX = sx * Math.SQRT1_2;
+      const inZ = sz * Math.SQRT1_2;
+      const n1x = sx * Math.SQRT1_2;
+      const n1z = -sz * Math.SQRT1_2;
+      const s1x = c1x + n1x * jawRadius;
+      const s1z = c1z + n1z * jawRadius;
+      segments.push(
+        makeSegment(s1x, s1z, s1x + inX * sleeveLen, s1z + inZ * sleeveLen, n1x, n1z, 'bevel', pocketIndex)
+      );
+
+      const n2x = -sx * Math.SQRT1_2;
+      const n2z = sz * Math.SQRT1_2;
+      const s2x = c2x + n2x * jawRadius;
+      const s2z = c2z + n2z * jawRadius;
+      segments.push(
+        makeSegment(s2x, s2z, s2x + inX * sleeveLen, s2z + inZ * sleeveLen, n2x, n2z, 'bevel', pocketIndex)
       );
     }
   };
@@ -124,9 +140,8 @@ export function buildCushionGeometry(spec: TableSpec): CushionGeometry {
     if (jawProfile === 'beveled') {
       // Side bevel angle: 104 deg from rail => 76 deg from X axis into pocket
       const bevelAngle = (76 * Math.PI) / 180;
-      const bevelLen = 0.085;
+      const bevelLen = 0.125;
 
-      // Left jaw bevel pointing into pocket (+x slightly, +sz mostly)
       const dlx = Math.cos(bevelAngle);
       const dlz = sz * Math.sin(bevelAngle);
       const nlx = Math.sin(bevelAngle);
@@ -134,10 +149,9 @@ export function buildCushionGeometry(spec: TableSpec): CushionGeometry {
       const slx = cLeftX + nlx * jawRadius;
       const slz = cz + nlz * jawRadius;
       segments.push(
-        makeSegment(slx, slz, slx + dlx * bevelLen, slz + dlz * bevelLen, nlx, nlz, 'bevel')
+        makeSegment(slx, slz, slx + dlx * bevelLen, slz + dlz * bevelLen, nlx, nlz, 'bevel', pocketIndex)
       );
 
-      // Right jaw bevel pointing into pocket (-x slightly, +sz mostly)
       const drx = -Math.cos(bevelAngle);
       const drz = sz * Math.sin(bevelAngle);
       const nrx = -Math.sin(bevelAngle);
@@ -145,8 +159,15 @@ export function buildCushionGeometry(spec: TableSpec): CushionGeometry {
       const srx = cRightX + nrx * jawRadius;
       const srz = cz + nrz * jawRadius;
       segments.push(
-        makeSegment(srx, srz, srx + drx * bevelLen, srz + drz * bevelLen, nrx, nrz, 'bevel')
+        makeSegment(srx, srz, srx + drx * bevelLen, srz + drz * bevelLen, nrx, nrz, 'bevel', pocketIndex)
       );
+    } else {
+      // Rounded side pocket throat sleeve
+      const sleeveLen = 0.11;
+      const slx = cLeftX + jawRadius;
+      const srx = cRightX - jawRadius;
+      segments.push(makeSegment(slx, cz, slx, cz + sz * sleeveLen, 1, 0, 'bevel', pocketIndex));
+      segments.push(makeSegment(srx, cz, srx, cz + sz * sleeveLen, -1, 0, 'bevel', pocketIndex));
     }
   };
 
@@ -212,7 +233,7 @@ export function intersectBallRail(
             nz: s.nz,
             penetration: pen,
             isJaw: s.kind === 'bevel',
-            pocketIndex: -1,
+            pocketIndex: s.pocketIndex,
           };
         }
       }
@@ -257,4 +278,41 @@ export function isBallOverDrop(x: number, z: number, spec: TableSpec): number {
     }
   }
   return -1;
+}
+
+export interface PocketLipQuery {
+  pocket: PocketSpec;
+  /** Positive when ball center has crossed past the circular slate drop lip into the hole */
+  overhang: number;
+  distDrop: number;
+  /** Unit vector from ball center toward circular drop hole center */
+  toDropX: number;
+  toDropZ: number;
+}
+
+/**
+ * Query the nearest pocket's circular slate drop lip relative to (x, z).
+ * Returns non-null whenever the ball is over or close to a pocket's drop opening.
+ */
+export function queryPocketLip(x: number, z: number, spec: TableSpec): PocketLipQuery | null {
+  for (let i = 0; i < spec.pockets.length; i++) {
+    const p = spec.pockets[i];
+    const dx = x - p.dropX;
+    const dz = z - p.dropZ;
+    const distSq = dx * dx + dz * dz;
+    const checkR = p.dropRadius + spec.ballRadius * 1.1;
+    if (distSq <= checkR * checkR) {
+      const distDrop = Math.sqrt(distSq);
+      const overhang = p.dropRadius - distDrop;
+      const invD = distDrop > 1e-6 ? 1 / distDrop : 0;
+      return {
+        pocket: p,
+        overhang,
+        distDrop,
+        toDropX: invD > 0 ? -dx * invD : p.inX,
+        toDropZ: invD > 0 ? -dz * invD : p.inZ,
+      };
+    }
+  }
+  return null;
 }

@@ -1043,14 +1043,14 @@ export class LoungeScene {
 
       const visible = b.active && !b.pocketed;
       mesh.visible = visible;
-      if (shadow) shadow.visible = visible;
+      if (shadow) shadow.visible = visible && b.y > R * 0.55;
 
       if (visible) {
         mesh.position.set(b.x, b.y, b.z);
         mesh.quaternion.set(b.qx, b.qy, b.qz, b.qw);
-        if (shadow) {
+        if (shadow && b.y > R * 0.55) {
           shadow.position.set(b.x, 0.0009, b.z);
-          const heightFactor = Math.max(0.3, 1 - (b.y - R) * 2.5);
+          const heightFactor = Math.max(0.3, 1 - Math.abs(b.y - R) * 2.5);
           shadow.scale.setScalar(heightFactor);
         }
       }

@@ -1,6 +1,7 @@
 import type {
   AIDifficulty,
   AimAssistLevel,
+  ClothSpeedSetting,
   FeltTheme,
   GameMode,
   GameSettings,
@@ -8,7 +9,9 @@ import type {
   OpponentType,
   PendingDecision,
   PlayerStats,
+  PocketTightnessSetting,
   StrokeMode,
+  TableConditionPreset,
 } from '../types/game';
 
 export interface MenuCallbacks {
@@ -99,6 +102,35 @@ export class MenuModal {
                   <button class="swatch-btn ${draft.feltTheme === 'burgundy' ? 'active' : ''}" data-val="burgundy" style="background:#6f1d2a" title="${zh ? '典雅酒红' : 'Burgundy'}"></button>
                 </div>
               </div>
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '球桌工况 (Table Condition)' : 'Table Condition'}</label>
+                <div class="seg-row" data-field="tableCondition">
+                  <button class="seg-btn ${draft.tableCondition === 'club' ? 'active' : ''}" data-val="club">${zh ? '俱乐部慢台' : 'Club Slow'}</button>
+                  <button class="seg-btn ${draft.tableCondition === 'tournament' ? 'active' : ''}" data-val="tournament">${zh ? '赛级标准' : 'Tournament'}</button>
+                  <button class="seg-btn ${draft.tableCondition === 'pro_tight' ? 'active' : ''}" data-val="pro_tight">${zh ? '职业紧袋' : 'Pro Tight'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '工况微调（台呢快慢 / 袋口松紧）' : 'Condition Overrides (Cloth / Pockets)'}</label>
+                <div class="seg-row" data-field="clothSpeedOverride" style="margin-bottom:6px">
+                  <button class="seg-btn ${draft.clothSpeedOverride === null ? 'active' : ''}" data-val="preset">${zh ? '台呢:随预设' : 'Cloth:Auto'}</button>
+                  <button class="seg-btn ${draft.clothSpeedOverride === 'slow' ? 'active' : ''}" data-val="slow">${zh ? '慢' : 'Slow'}</button>
+                  <button class="seg-btn ${draft.clothSpeedOverride === 'standard' ? 'active' : ''}" data-val="standard">${zh ? '标准' : 'Std'}</button>
+                  <button class="seg-btn ${draft.clothSpeedOverride === 'fast' ? 'active' : ''}" data-val="fast">${zh ? '快' : 'Fast'}</button>
+                </div>
+                <div class="seg-row" data-field="pocketTightnessOverride">
+                  <button class="seg-btn ${draft.pocketTightnessOverride === null ? 'active' : ''}" data-val="preset">${zh ? '袋口:随预设' : 'Pockets:Auto'}</button>
+                  <button class="seg-btn ${draft.pocketTightnessOverride === 'club' ? 'active' : ''}" data-val="club">${zh ? '宽袋' : 'Club'}</button>
+                  <button class="seg-btn ${draft.pocketTightnessOverride === 'standard' ? 'active' : ''}" data-val="standard">${zh ? '标准' : 'Std'}</button>
+                  <button class="seg-btn ${draft.pocketTightnessOverride === 'pro_tight' ? 'active' : ''}" data-val="pro_tight">${zh ? '紧袋' : 'Tight'}</button>
+                </div>
+              </div>
+
+              <div class="menu-section inline-row">
+                <label class="sec-label">${zh ? '贴球连击判罚' : 'Double-Hit Foul'}</label>
+                <button class="seg-btn ${draft.enforceDoubleHit ? 'active' : ''}" id="m-doublehit">${draft.enforceDoubleHit ? (zh ? '严格判罚' : 'Strict Foul') : (zh ? '仅预警' : 'Warn Only')}</button>
+              </div>
 
               <div class="menu-section">
                 <label class="sec-label">${zh ? '瞄准辅助 (T 键切换)' : 'Aim Tracking (Key T)'}</label>
@@ -151,6 +183,15 @@ export class MenuModal {
             else if (field === 'strokeMode') draft.strokeMode = val as StrokeMode;
             else if (field === 'feltTheme') draft.feltTheme = val as FeltTheme;
             else if (field === 'aimAssist') draft.aimAssist = val as AimAssistLevel;
+            else if (field === 'tableCondition') {
+              draft.tableCondition = val as TableConditionPreset;
+              draft.clothSpeedOverride = null;
+              draft.pocketTightnessOverride = null;
+            } else if (field === 'clothSpeedOverride') {
+              draft.clothSpeedOverride = val === 'preset' ? null : (val as ClothSpeedSetting);
+            } else if (field === 'pocketTightnessOverride') {
+              draft.pocketTightnessOverride = val === 'preset' ? null : (val as PocketTightnessSetting);
+            }
             render();
           });
         });
@@ -165,6 +206,10 @@ export class MenuModal {
 
       this.root.querySelector('#m-sound')?.addEventListener('click', () => {
         draft.soundEnabled = !draft.soundEnabled;
+        render();
+      });
+      this.root.querySelector('#m-doublehit')?.addEventListener('click', () => {
+        draft.enforceDoubleHit = !draft.enforceDoubleHit;
         render();
       });
 

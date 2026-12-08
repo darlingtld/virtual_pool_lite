@@ -155,6 +155,31 @@ describe('Chinese 8-Ball rules', () => {
     expect(win.frameOver).toBe(true);
     expect(win.winner).toBe(0);
   });
+  it('adjudicates Double-Hit foul when doubleHitFoul is flagged on post-break shot', () => {
+    const engine = new Chinese8BallEngine();
+    const balls = engine.startNewFrame(0);
+    // Legal dry break first
+    engine.evaluateShot(
+      makeEvents({
+        firstContactBallId: 1,
+        allCushionContacts: new Set([1, 2, 3, 4]),
+      }),
+      balls
+    );
+
+    const dec = engine.evaluateShot(
+      makeEvents({
+        firstContactBallId: 2,
+        cushionContactsAfterContact: new Set([2]),
+        doubleHit: true,
+        doubleHitFoul: true,
+      }),
+      balls
+    );
+    expect(dec.foul).toBe(true);
+    expect(dec.ballInHand).toBe('anywhere');
+    expect(dec.foulReasonEn).toContain('Double-Hit');
+  });
 });
 
 describe('American 9-Ball rules', () => {
@@ -353,5 +378,36 @@ describe('WPBSA 15-Red Snooker rules', () => {
     expect(dec.foul).toBe(true);
     expect(dec.pendingDecision?.kind).toBe('snooker_foul');
     expect(dec.pendingDecision?.choices.map((c) => c.id)).toContain('snooker_free_ball');
+  });
+});
+
+describe('Snooker Touching Ball rule', () => {
+  it('credits playing away cleanly from a touching Red as legal contact and fouls if touching ball moves', () => {
+    const engine = new SnookerEngine();
+    const balls = engine.startNewFrame(0);
+    const red = balls.find((b) => b.kind === 'red')!;
+
+    // Playing away cleanly from touching Red without hitting any other ball -> legal, NO foul!
+    const cleanAway = engine.evaluateShot(
+      makeEvents({
+        firstContactBallId: null,
+        touchingBallIds: [red.id],
+        touchingBallMoved: false,
+      }),
+      balls
+    );
+    expect(cleanAway.foul).toBe(false);
+
+    // Pushing/moving the touching Red -> Push foul (4 pts to opponent)!
+    const pushed = engine.evaluateShot(
+      makeEvents({
+        firstContactBallId: red.id,
+        touchingBallIds: [red.id],
+        touchingBallMoved: true,
+      }),
+      balls
+    );
+    expect(pushed.foul).toBe(true);
+    expect(pushed.foulReasonEn).toContain('Push foul');
   });
 });

@@ -9,7 +9,8 @@ import type {
   PlayerStats,
   TurnDecision,
 } from './types/game';
-import { FIXED_DT, PhysicsWorld } from './physics/PhysicsWorld';
+import { evaluateCloseBallState, FIXED_DT, PhysicsWorld } from './physics/PhysicsWorld';
+import { resolveTableSpec } from './physics/tableSpecs';
 import { computeMinCueElevationDeg } from './physics/cueClearance';
 import { Chinese8BallEngine } from './rules/Chinese8BallEngine';
 import { NineBallEngine } from './rules/NineBallEngine';
@@ -29,7 +30,8 @@ import {
 import { HudOverlay } from './ui/HudOverlay';
 import { MenuModal } from './ui/MenuModal';
 
-const SETTINGS_KEY = 'leaffish_pool_settings_v1';
+const LEGACY_SETTINGS_KEY = 'leaffish_pool_settings_v1';
+const SETTINGS_KEY = 'leaffish_settings_v2';
 const STATS_KEY = 'leaffish_pool_stats_v1';
 
 const DEFAULT_SETTINGS: GameSettings = {
@@ -37,13 +39,16 @@ const DEFAULT_SETTINGS: GameSettings = {
   opponentType: 'ai',
   aiDifficulty: 'club',
   feltTheme: 'tournament_green',
+  tableCondition: 'tournament',
+  clothSpeedOverride: null,
+  pocketTightnessOverride: null,
+  enforceDoubleHit: false,
   strokeMode: 'vp4_stroke',
   aimAssist: 'full',
   sensitivity: 1.0,
   soundEnabled: true,
   language: 'zh',
 };
-
 const DEFAULT_STATS: PlayerStats = {
   framesPlayed: 0,
   framesWon: 0,
@@ -185,8 +190,15 @@ export class GameApp {
 
   private loadSettings(): GameSettings {
     try {
-      const raw = localStorage.getItem(SETTINGS_KEY);
-      if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const rawV2 = localStorage.getItem(SETTINGS_KEY);
+      if (rawV2) return { ...DEFAULT_SETTINGS, ...JSON.parse(rawV2) };
+      // Lossless migration from v1 settings
+      const rawV1 = localStorage.getItem(LEGACY_SETTINGS_KEY);
+      if (rawV1) {
+        const migrated = { ...DEFAULT_SETTINGS, ...JSON.parse(rawV1) };
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+        return migrated;
+      }
     } catch {
       // Ignore storage errors
     }
@@ -232,11 +244,21 @@ export class GameApp {
     return new SnookerEngine();
   }
 
+  private getActiveTableSpec() {
+    return resolveTableSpec(
+      this.settings.mode,
+      this.settings.tableCondition,
+      this.settings.clothSpeedOverride,
+      this.settings.pocketTightnessOverride
+    );
+  }
+
   public initMode(mode: GameMode): void {
     this.settings.mode = mode;
     this.engine = this.createEngineForMode(mode);
-    this.world = new PhysicsWorld(this.engine.spec);
-    this.lounge.rebuildTable(this.engine.spec, this.settings.feltTheme);
+    const spec = this.getActiveTableSpec();
+    this.world = new PhysicsWorld(spec);
+    this.lounge.rebuildTable(spec, this.settings.feltTheme);
     this.startNewFrame();
   }
 
@@ -245,11 +267,11 @@ export class GameApp {
     this.manualPocketCall = null;
     this.predictedPocketCall = null;
     this.isBreakShotFlag = true;
+    this.sound.resetPocketCounts();
 
     const balls = this.engine.startNewFrame(0);
     this.world.reset(balls);
     this.lounge.syncBalls(this.world.balls, this.world.spec);
-    this.controller.resetSpinAndElevation();
     this.controller.cancelStroke();
     this.cueFollowThrough = null;
     this.controller.setPowerLimit(
@@ -293,6 +315,10 @@ export class GameApp {
   public applySettings(next: GameSettings, restartFrame: boolean): void {
     const modeChanged = next.mode !== this.settings.mode;
     const feltChanged = next.feltTheme !== this.settings.feltTheme;
+    const conditionChanged =
+      next.tableCondition !== this.settings.tableCondition ||
+      next.clothSpeedOverride !== this.settings.clothSpeedOverride ||
+      next.pocketTightnessOverride !== this.settings.pocketTightnessOverride;
     this.settings = { ...next };
     this.sound.setEnabled(this.settings.soundEnabled);
     this.saveSettings();
@@ -302,7 +328,14 @@ export class GameApp {
       return;
     }
 
-    if (feltChanged) {
+    if (conditionChanged) {
+      const spec = this.getActiveTableSpec();
+      const prevBalls = this.world.balls;
+      this.world = new PhysicsWorld(spec);
+      this.world.reset(prevBalls);
+      this.lounge.rebuildTable(spec, this.settings.feltTheme);
+      this.lounge.syncBalls(this.world.balls, this.world.spec);
+    } else if (feltChanged) {
       this.lounge.rebuildTable(this.world.spec, this.settings.feltTheme);
       this.lounge.syncBalls(this.world.balls, this.world.spec);
     }
@@ -470,6 +503,7 @@ export class GameApp {
       speed,
       tipX,
       tipY,
+      enforceDoubleHit: this.settings.enforceDoubleHit,
     });
     if (!ok) return;
 
@@ -647,13 +681,25 @@ export class GameApp {
   private syncHudNow(): void {
     const hud = this.engine.getHudState(this.world.balls);
     const aiLabel = AI_LABELS[this.settings.aiDifficulty];
+    const showAim = this.phase === 'AIMING' || this.phase === 'STROKE';
+    const closeState = showAim
+      ? evaluateCloseBallState(
+          this.world.balls,
+          0,
+          this.controller.state.yaw,
+          Math.max(this.controller.state.elevationDeg, this.controller.state.effectiveElevationDeg),
+          this.world.spec
+        )
+      : null;
     this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en, {
       balls: this.world.balls,
       phase: this.phase,
       isBreakShot: this.isBreakShotFlag,
-      aimedBallId: this.phase === 'AIMING' || this.phase === 'STROKE' ? this.predictedFirstBallId : null,
-      predictedPocketIndex: this.phase === 'AIMING' || this.phase === 'STROKE' ? this.predictedPocketCall : null,
+      aimedBallId: showAim ? this.predictedFirstBallId : null,
+      predictedPocketIndex: showAim ? this.predictedPocketCall : null,
       isAITurn: this.isAITurn(),
+      doubleHitMinElevDeg: closeState?.doubleHitHazard?.minSafeElevDeg ?? null,
+      touchingBallIds: closeState?.touchingBallIds ?? [],
     });
   }
 
@@ -855,6 +901,15 @@ export class GameApp {
 
     // Sync lightweight HUD updates
     const aiLabel = AI_LABELS[this.settings.aiDifficulty];
+    const closeState = showAim
+      ? evaluateCloseBallState(
+          this.world.balls,
+          0,
+          this.controller.state.yaw,
+          effectiveElev,
+          this.world.spec
+        )
+      : null;
     this.hud.update(hud, this.settings, this.controller.state, aiLabel.zh, aiLabel.en, {
       balls: this.world.balls,
       phase: this.phase,
@@ -862,6 +917,8 @@ export class GameApp {
       aimedBallId: showAim ? this.predictedFirstBallId : null,
       predictedPocketIndex: showAim ? this.predictedPocketCall : null,
       isAITurn: this.isAITurn(),
+      doubleHitMinElevDeg: closeState?.doubleHitHazard?.minSafeElevDeg ?? null,
+      touchingBallIds: closeState?.touchingBallIds ?? [],
     });
   }
 

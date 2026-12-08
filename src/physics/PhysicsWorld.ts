@@ -10,6 +10,7 @@ import {
   buildCushionGeometry,
   intersectBallRail,
   isBallOverDrop,
+  queryPocketLip,
   type CushionGeometry,
 } from './cushionGeometry';
 import { TABLE_SPECS } from './tableSpecs';
@@ -26,6 +27,77 @@ const CONTACT_PATCH_RATIO = 0.068;
 
 export const FIXED_DT = 1 / 240;
 
+export interface DoubleHitHazard {
+  ballId: number;
+  gapMm: number;
+  minSafeElevDeg: number;
+}
+
+export interface CloseBallState {
+  /** Active object balls resting directly against cue ball (gap <= 0.5 mm) */
+  touchingBallIds: number[];
+  /** Non-null when aiming flat into a close (0.5..15 mm) non-frozen ball below safe elevation */
+  doubleHitHazard: DoubleHitHazard | null;
+}
+
+const FROZEN_GAP_M = 0.0005; // 0.5 mm surface gap
+const DOUBLE_HIT_MAX_GAP_M = 0.015; // 15 mm (~half chalk width)
+const DOUBLE_HIT_EXEMPT_ANGLE_COS = Math.cos((42 * Math.PI) / 180);
+const POCKET_SETTLE_Y = -0.075; // -75 mm below slate surface
+
+/**
+ * Evaluates Frozen / Touching Ball proximity and deterministic Double-Hit risk
+ * for both live HUD pre-strike warnings and PhysicsWorld strike adjudication.
+ */
+export function evaluateCloseBallState(
+  balls: readonly BallState[],
+  cueId: number,
+  yaw: number,
+  elevationDeg: number,
+  spec: TableSpec
+): CloseBallState {
+  const cue = balls.find((b) => b.id === cueId || b.kind === 'cue');
+  if (!cue || !cue.active || cue.pocketed) {
+    return { touchingBallIds: [], doubleHitHazard: null };
+  }
+
+  const R = spec.ballRadius;
+  const fx = Math.cos(yaw);
+  const fz = Math.sin(yaw);
+  const touchingBallIds: number[] = [];
+  let worstHazard: DoubleHitHazard | null = null;
+
+  for (let i = 0; i < balls.length; i++) {
+    const b = balls[i];
+    if (!b.active || b.pocketed || b.id === cue.id) continue;
+    const dx = b.x - cue.x;
+    const dz = b.z - cue.z;
+    const dist = Math.hypot(dx, dz);
+    const gap = dist - 2 * R;
+
+    if (gap <= FROZEN_GAP_M) {
+      touchingBallIds.push(b.id);
+      continue;
+    }
+    if (gap <= DOUBLE_HIT_MAX_GAP_M && dist > 1e-6) {
+      const cosAng = (dx * fx + dz * fz) / dist;
+      if (cosAng > DOUBLE_HIT_EXEMPT_ANGLE_COS) {
+        const minSafeElevDeg = Math.max(6, Math.ceil(42 * (1 - gap / DOUBLE_HIT_MAX_GAP_M)));
+        if (elevationDeg < minSafeElevDeg) {
+          if (!worstHazard || minSafeElevDeg > worstHazard.minSafeElevDeg) {
+            worstHazard = {
+              ballId: b.id,
+              gapMm: gap * 1000,
+              minSafeElevDeg,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return { touchingBallIds, doubleHitHazard: worstHazard };
+}
 export function createBallState(params: {
   id: number;
   number: number;
@@ -70,6 +142,8 @@ export class PhysicsWorld {
   private shotEvents: ShotEvents;
   private hasFirstContact = false;
   private rngState = 1337;
+  private touchingBallStartPos = new Map<number, { x: number; z: number }>();
+  private pendingDoubleHitImpulse: { fx: number; fz: number; speed: number } | null = null;
 
   constructor(modeOrSpec: GameMode | TableSpec) {
     this.spec = typeof modeOrSpec === 'string' ? TABLE_SPECS[modeOrSpec] : modeOrSpec;
@@ -88,6 +162,10 @@ export class PhysicsWorld {
       allCushionContacts: new Set<number>(),
       cueBallScratched: false,
       jumpedOffTable: [],
+      doubleHit: false,
+      doubleHitFoul: false,
+      touchingBallIds: [],
+      touchingBallMoved: false,
       impacts: [],
       duration: 0,
     };
@@ -131,6 +209,10 @@ export class PhysicsWorld {
       allCushionContacts: new Set(this.shotEvents.allCushionContacts),
       cueBallScratched: this.shotEvents.cueBallScratched,
       jumpedOffTable: [...this.shotEvents.jumpedOffTable],
+      doubleHit: this.shotEvents.doubleHit,
+      doubleHitFoul: this.shotEvents.doubleHitFoul,
+      touchingBallIds: [...(this.shotEvents.touchingBallIds ?? [])],
+      touchingBallMoved: this.shotEvents.touchingBallMoved,
       impacts: this.shotEvents.impacts.map((e) => ({ ...e })),
       duration: this.shotEvents.duration,
     };
@@ -152,6 +234,8 @@ export class PhysicsWorld {
   public beginShotTracking(): void {
     this.simTime = 0;
     this.hasFirstContact = false;
+    this.touchingBallStartPos.clear();
+    this.pendingDoubleHitImpulse = null;
     this.shotEvents = this.createEmptyShotEvents();
   }
 
@@ -166,6 +250,25 @@ export class PhysicsWorld {
     const clampedSpeed = Math.max(0.05, Math.min(11.5, strike.speed));
     const elevDeg = Math.max(0, Math.min(78, strike.elevationDeg));
     const elev = (elevDeg * Math.PI) / 180;
+
+    // Evaluate close-ball Frozen / Touching Ball & Double-Hit state at address
+    const closeState = evaluateCloseBallState(this.balls, cueId, strike.yaw, elevDeg, this.spec);
+    this.shotEvents.touchingBallIds = [...closeState.touchingBallIds];
+    for (const tid of closeState.touchingBallIds) {
+      const tb = this.getBallById(tid);
+      if (tb) this.touchingBallStartPos.set(tid, { x: tb.x, z: tb.z });
+    }
+    if (closeState.doubleHitHazard !== null) {
+      this.shotEvents.doubleHit = true;
+      if (strike.enforceDoubleHit) {
+        this.shotEvents.doubleHitFoul = true;
+        this.pendingDoubleHitImpulse = {
+          fx: Math.cos(strike.yaw),
+          fz: Math.sin(strike.yaw),
+          speed: clampedSpeed,
+        };
+      }
+    }
 
     let tipX = strike.tipX;
     let tipY = strike.tipY;
@@ -260,7 +363,8 @@ export class PhysicsWorld {
     for (let i = 0; i < this.balls.length; i++) {
       const b = this.balls[i];
       if (!b.active || b.pocketed) continue;
-      if (b.y > R + 1e-4) return false;
+      // Still airborne or actively falling inside a pocket basket
+      if (b.y > R + 1e-4 || b.y < R * 0.85) return false;
       const linSpeed = Math.hypot(b.vx, b.vz);
       if (linSpeed > LINEAR_REST_EPS || Math.abs(b.vy) > LINEAR_REST_EPS) return false;
       const spinSpeed = Math.hypot(b.wx, b.wy, b.wz);
@@ -348,13 +452,79 @@ export class PhysicsWorld {
     const { halfL, halfW, muSlide, muRoll, napBias, muSpin } = this.spec;
     this.simTime += dt;
 
-    // 1. Advance positions, exact parabolic sliding-to-rolling cloth friction, and spin decay
+    // 1. Advance positions: 3D ballistic drop-lip / Lip Hang, airborne jump, or exact cloth sliding-to-rolling
     for (let i = 0; i < this.balls.length; i++) {
       const b = this.balls[i];
       if (!b.active || b.pocketed) continue;
 
-      const isAirborne = b.y > R + 1e-5 || b.vy > 1e-4;
-      if (isAirborne) {
+      const lip = queryPocketLip(b.x, b.z, this.spec);
+      const overLip = lip !== null && lip.overhang > 0;
+      const insideHole = lip !== null && lip.overhang >= R * 0.94;
+      const isFallingInPocket = b.y < R * 0.55 || (insideHole && b.y <= R + 0.008);
+
+      if (isFallingInPocket) {
+        // Unsupported inside pocket opening: real 3D free fall into recessed leather basket
+        b.vy -= GRAVITY * dt;
+        const drag = Math.max(0, 1 - 1.2 * dt);
+        b.vx *= drag;
+        b.vz *= drag;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.z += b.vz * dt;
+      } else if (overLip && lip !== null && b.y <= R + 0.008) {
+        // Crossing curved circular slate drop lip: one-sided ballistic support!
+        // Slow balls stay pressed against the curved lip and roll over smoothly (or stop in the ~4mm bevel hang zone);
+        // fast balls fly horizontally across the opening at rim height, strike hard jaws/liner, and can SPIT OUT!
+        b.vy -= GRAVITY * dt;
+        const sinTheta = Math.max(0, Math.min(0.95, lip.overhang / R));
+        const cosTheta = Math.sqrt(Math.max(0.05, 1 - sinTheta * sinTheta));
+        const lipSupportY = R * cosTheta;
+
+        if (b.y <= lipSupportY) {
+          b.y = lipSupportY;
+          const vnLip = (b.vx * lip.toDropX + b.vz * lip.toDropZ) * sinTheta + b.vy * cosTheta;
+          if (vnLip < 0) {
+            b.vx -= vnLip * lip.toDropX * sinTheta;
+            b.vz -= vnLip * lip.toDropZ * sinTheta;
+            b.vy -= vnLip * cosTheta;
+          }
+          const lipResistSin = 0.14; // ~4 mm cloth-over-slate bevel Lip Hang friction band
+          if (sinTheta > lipResistSin) {
+            const aRoll = GRAVITY * (sinTheta - lipResistSin) * cosTheta * 1.15;
+            b.vx += lip.toDropX * aRoll * dt;
+            b.vz += lip.toDropZ * aRoll * dt;
+          } else {
+            const spd = Math.hypot(b.vx, b.vz);
+            if (spd > 1e-4) {
+              const decel = Math.max(muRoll, 0.055) * GRAVITY * dt;
+              const ratio = Math.max(0, spd - decel) / spd;
+              b.vx *= ratio;
+              b.vz *= ratio;
+            } else {
+              b.vx = 0;
+              b.vz = 0;
+              b.vy = 0;
+              b.wx = 0;
+              b.wy = 0;
+              b.wz = 0;
+            }
+          }
+          // Keep rolling spin coupled smoothly while tipping over lip
+          b.wz = -b.vx / R;
+          b.wx = b.vz / R;
+        }
+
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.z += b.vz * dt;
+
+        // If a jaw/liner rebound carries the ball back onto the slate shelf, climb back cleanly to y = R
+        const postLip = queryPocketLip(b.x, b.z, this.spec);
+        if ((!postLip || postLip.overhang <= 0) && b.y < R && b.y > R * 0.45) {
+          b.y = R;
+          if (b.vy < 0) b.vy = -b.vy * 0.2;
+        }
+      } else if (b.y > R + 1e-5 || b.vy > 1e-4) {
         b.x += b.vx * dt;
         b.z += b.vz * dt;
         b.y += b.vy * dt - 0.5 * GRAVITY * dt * dt;
@@ -373,12 +543,11 @@ export class PhysicsWorld {
           continue;
         }
 
-        if (b.y <= R) {
+        if (b.y <= R && !overLip) {
           b.y = R;
           const impactVy = -b.vy;
           if (impactVy > 0.18) {
             b.vy = impactVy * 0.45;
-            // Landing impulse friction bites into cloth slightly
             const vcx = b.vx + b.wz * R;
             const vcz = b.vz - b.wx * R;
             const vcMag = Math.hypot(vcx, vcz);
@@ -399,8 +568,6 @@ export class PhysicsWorld {
       } else {
         b.y = R;
         b.vy = 0;
-
-        // Contact point slip velocity: v_c = v + omega x (0, -R, 0)
         // v_cx = vx + wz * R, v_cz = vz - wx * R
         const vcx = b.vx + b.wz * R;
         const vcz = b.vz - b.wx * R;
@@ -513,45 +680,18 @@ export class PhysicsWorld {
       }
     }
 
-    // 2. Check pocket drops
+    // 2. Check 3D pocket settlement (ball reaches bottom of pocket basket y <= -75 mm)
     for (let i = 0; i < this.balls.length; i++) {
       const b = this.balls[i];
       if (!b.active || b.pocketed) continue;
-      if (b.y > R * 1.8) continue;
-      const pocketIdx = isBallOverDrop(b.x, b.z, this.spec);
-      if (pocketIdx >= 0) {
-        const speed = Math.hypot(b.vx, b.vz);
-        b.pocketed = true;
-        b.pocketIndex = pocketIdx;
-        b.active = false;
-        b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0;
-        const p = this.spec.pockets[pocketIdx];
-        b.x = p.dropX;
-        b.y = -R * 1.4;
-        b.z = p.dropZ;
-
-        if (b.id === 0 || b.kind === 'cue') {
-          this.shotEvents.cueBallScratched = true;
-        } else {
-          this.shotEvents.pottedBalls.push({
-            ballId: b.id,
-            pocketIndex: pocketIdx,
-            time: this.simTime,
-          });
-        }
-        this.shotEvents.impacts.push({
-          type: 'pocket',
-          time: this.simTime,
-          ballA: b.id,
-          pocketIndex: pocketIdx,
-          speed,
-          x: p.dropX,
-          z: p.dropZ,
-        });
+      if (b.y <= POCKET_SETTLE_Y) {
+        const nearestPocket = this.findNearestPocketIndex(b.x, b.z);
+        const speed = Math.hypot(b.vx, b.vy, b.vz);
+        this.settlePocketedBall(b, nearestPocket, speed);
       }
     }
 
-    // 3. 3D Spin-coupled ball-rail / jaw collisions (Mathavan cushion nose model)
+    // 3. 3D Spin-coupled ball-rail / jaw-facing collisions & pocket back-liner cup
     const hOffset = Math.max(0.05 * R, this.spec.cushionHeight - R);
     const rHoriz = Math.sqrt(Math.max(0.5 * R * R, R * R - hOffset * hOffset));
 
@@ -559,6 +699,62 @@ export class PhysicsWorld {
       const b = this.balls[i];
       if (!b.active || b.pocketed) continue;
       if (b.y > this.spec.cushionHeight + R) continue;
+
+      // 3a. Curved pocket back-liner cup collision (bounds pocket throat & drives back-draft downward)
+      for (let pi = 0; pi < this.spec.pockets.length; pi++) {
+        const p = this.spec.pockets[pi];
+        const depthFromMouth = (b.x - p.mouthX) * p.inX + (b.z - p.mouthZ) * p.inZ;
+        if (depthFromMouth <= p.shelfDepth * 0.35) continue;
+        const lx = b.x - p.linerX;
+        const lz = b.z - p.linerZ;
+        const lDist = Math.hypot(lx, lz);
+        // Only test this pocket's liner cup when ball is actually near this pocket!
+        if (lDist > p.linerRadius + R * 1.4) continue;
+        const backDot = lx * p.inX + lz * p.inZ;
+        // Strictly the back semicircle of the pocket cup (never block the front throat entrance!)
+        if (backDot < 0) continue;
+        const maxCenterInLiner = p.linerRadius - R;
+        if (lDist > maxCenterInLiner && lDist > 1e-6) {
+          const nx = -lx / lDist;
+          const nz = -lz / lDist;
+          const pen = lDist - maxCenterInLiner;
+          b.x += nx * pen;
+          b.z += nz * pen;
+          const vn = b.vx * nx + b.vz * nz;
+          if (vn < 0) {
+            const impactSpeed = -vn;
+            const isRimHigh = b.y > R * 0.72;
+            const eLin =
+              isRimHigh && impactSpeed > 2.2 ? Math.min(0.8, this.spec.eLiner + 0.34) : this.spec.eLiner;
+            b.vx -= (1 + eLin) * vn * nx;
+            b.vz -= (1 + eLin) * vn * nz;
+            if (!isRimHigh || impactSpeed < 2.6) {
+              b.vy -= impactSpeed * Math.sin(p.backDraftRad) * 1.15;
+            } else {
+              b.vy += impactSpeed * 0.04;
+            }
+            this.shotEvents.allCushionContacts.add(b.id);
+            if (this.hasFirstContact) {
+              this.shotEvents.cushionContactsAfterContact.add(b.id);
+            }
+            if (impactSpeed > 0.08) {
+              this.shotEvents.impacts.push({
+                type: 'liner',
+                time: this.simTime,
+                ballA: b.id,
+                pocketIndex: p.index,
+                speed: impactSpeed,
+                x: b.x - nx * R,
+                z: b.z - nz * R,
+              });
+            }
+          }
+          break;
+        }
+      }
+
+      // Skip cushion/jaw collisions once ball has dropped well below slate rim
+      if (b.y < -0.02) continue;
 
       const contact = intersectBallRail(b.x, b.z, R, this.geometry);
       if (contact) {
@@ -568,12 +764,9 @@ export class PhysicsWorld {
         const vn = b.vx * contact.nx + b.vz * contact.nz;
         if (vn < 0) {
           const impactSpeed = -vn;
-          // Speed-dependent rubber restitution (soft touches rebound livelier, hard slams compress deeper)
-          const baseE = contact.isJaw ? this.spec.eCushion * 0.88 : this.spec.eCushion;
-          const eEff = Math.min(0.92, baseE * (0.93 + 0.09 * Math.exp(-0.24 * impactSpeed)));
-
-          // Normal rebound velocity coupled with topspin/backspin at elevated nose height (+hOffset):
-          // Surface inward velocity at nose from roll: v_nose_in = (wz*nx - wx*nz) * (-hOffset)?
+          // Hard jaw facings use spec.eJaw (higher restitution -> authentic high-speed rattle/Spit-Out!)
+          const baseE = contact.isJaw ? this.spec.eJaw : this.spec.eCushion;
+          const eEff = Math.min(0.93, baseE * (0.94 + 0.08 * Math.exp(-0.24 * impactSpeed)));
           // Let's compute exact r_c = (-rHoriz*nx, +hOffset, -rHoriz*nz):
           // (w x r_c) . n = (wy*(-rHoriz*nz) - wz*hOffset)*nx + (wx*hOffset - wy*(-rHoriz*nx))*nz
           //               = hOffset * (wx*nz - wz*nx)
@@ -632,29 +825,17 @@ export class PhysicsWorld {
         }
       }
 
-      // Safety outer frame clamp
-      const maxX = halfL + 0.11;
-      const maxZ = halfW + 0.11;
+      // Safety outer frame clamp (keeps extreme breaks cleanly inside pocket wells or table bounds)
+      const maxX = halfL + 0.16;
+      const maxZ = halfW + 0.16;
       if (Math.abs(b.x) > maxX || Math.abs(b.z) > maxZ) {
         const dropCheck = isBallOverDrop(
-          Math.max(-halfL - 0.05, Math.min(halfL + 0.05, b.x)),
-          Math.max(-halfW - 0.05, Math.min(halfW + 0.05, b.z)),
+          Math.max(-halfL - 0.08, Math.min(halfL + 0.08, b.x)),
+          Math.max(-halfW - 0.08, Math.min(halfW + 0.08, b.z)),
           this.spec
         );
         if (dropCheck >= 0) {
-          b.pocketed = true;
-          b.pocketIndex = dropCheck;
-          b.active = false;
-          b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0;
-          if (b.id === 0 || b.kind === 'cue') {
-            this.shotEvents.cueBallScratched = true;
-          } else {
-            this.shotEvents.pottedBalls.push({
-              ballId: b.id,
-              pocketIndex: dropCheck,
-              time: this.simTime,
-            });
-          }
+          this.settlePocketedBall(b, dropCheck, Math.hypot(b.vx, b.vz));
         } else {
           if (b.x > maxX) {
             b.x = maxX;
@@ -684,11 +865,11 @@ export class PhysicsWorld {
       let anyCollision = false;
       for (let i = 0; i < nBalls; i++) {
         const a = this.balls[i];
-        if (!a.active || a.pocketed) continue;
+        if (!a.active || a.pocketed || a.y < R * 0.35) continue;
 
         for (let j = i + 1; j < nBalls; j++) {
           const b = this.balls[j];
-          if (!b.active || b.pocketed) continue;
+          if (!b.active || b.pocketed || b.y < R * 0.35) continue;
 
           const dx = b.x - a.x;
           const dy = b.y - a.y;
@@ -703,14 +884,14 @@ export class PhysicsWorld {
           const ny = dy / dist;
           const nz = dz / dist;
 
-          // Positional separation
+          // Positional separation (preserve lip-tip height instead of forcing up to R if over drop lip)
           const overlap = minDist - dist;
           const sep = overlap * 0.502;
           a.x -= nx * sep;
-          a.y = Math.max(R, a.y - ny * sep);
+          a.y = Math.max(Math.min(R, a.y), a.y - ny * sep);
           a.z -= nz * sep;
           b.x += nx * sep;
-          b.y = Math.max(R, b.y + ny * sep);
+          b.y = Math.max(Math.min(R, b.y), b.y + ny * sep);
           b.z += nz * sep;
 
           // Track exact first cue-ball contact (ball ID and exact TOI ghost-ball position)
@@ -719,10 +900,20 @@ export class PhysicsWorld {
               this.hasFirstContact = true;
               this.shotEvents.firstContactBallId = b.id;
               this.shotEvents.firstContactCuePos = { x: a.x, z: a.z };
+              if (this.pendingDoubleHitImpulse) {
+                a.vx += this.pendingDoubleHitImpulse.fx * this.pendingDoubleHitImpulse.speed * 0.32;
+                a.vz += this.pendingDoubleHitImpulse.fz * this.pendingDoubleHitImpulse.speed * 0.32;
+                this.pendingDoubleHitImpulse = null;
+              }
             } else if (b.id === 0 || b.kind === 'cue') {
               this.hasFirstContact = true;
               this.shotEvents.firstContactBallId = a.id;
               this.shotEvents.firstContactCuePos = { x: b.x, z: b.z };
+              if (this.pendingDoubleHitImpulse) {
+                b.vx += this.pendingDoubleHitImpulse.fx * this.pendingDoubleHitImpulse.speed * 0.32;
+                b.vz += this.pendingDoubleHitImpulse.fz * this.pendingDoubleHitImpulse.speed * 0.32;
+                this.pendingDoubleHitImpulse = null;
+              }
             }
           }
           const rvx = b.vx - a.vx;
@@ -806,6 +997,62 @@ export class PhysicsWorld {
       }
       if (!anyCollision) break;
     }
+    // 5. Track whether any Touching Ball (gap <= 0.5 mm at address) was moved (Snooker Push/Touching Ball rule)
+    if (this.touchingBallStartPos.size > 0 && !this.shotEvents.touchingBallMoved) {
+      for (const [tid, start] of this.touchingBallStartPos.entries()) {
+        const tb = this.getBallById(tid);
+        if (tb && Math.hypot(tb.x - start.x, tb.z - start.z) > 0.0003) {
+          this.shotEvents.touchingBallMoved = true;
+          break;
+        }
+      }
+    }
+  }
+
+  private findNearestPocketIndex(x: number, z: number): number {
+    let bestIdx = 0;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < this.spec.pockets.length; i++) {
+      const p = this.spec.pockets[i];
+      const dx = x - p.dropX;
+      const dz = z - p.dropZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = p.index;
+      }
+    }
+    return bestIdx;
+  }
+
+  private settlePocketedBall(b: BallState, pocketIdx: number, speed: number): void {
+    const p = this.spec.pockets[pocketIdx] ?? this.spec.pockets[0];
+    b.pocketed = true;
+    b.pocketIndex = pocketIdx;
+    b.active = false;
+    b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0;
+    b.x = p.dropX;
+    b.y = POCKET_SETTLE_Y;
+    b.z = p.dropZ;
+
+    if (b.id === 0 || b.kind === 'cue') {
+      this.shotEvents.cueBallScratched = true;
+    } else {
+      this.shotEvents.pottedBalls.push({
+        ballId: b.id,
+        pocketIndex: pocketIdx,
+        time: this.simTime,
+      });
+    }
+    this.shotEvents.impacts.push({
+      type: 'pocket',
+      time: this.simTime,
+      ballA: b.id,
+      pocketIndex: pocketIdx,
+      speed,
+      x: p.dropX,
+      z: p.dropZ,
+    });
   }
 
   public simulateUntilRest(maxSteps: number = 4800, dt: number = FIXED_DT): ShotEvents {

@@ -344,6 +344,10 @@ export class NineBallEngine implements RuleEngine {
       foulReasonsZh.push('球跳出台面');
       foulReasonsEn.push('Ball jumped off table');
     }
+    if (events.doubleHitFoul) {
+      foulReasonsZh.push('连击犯规');
+      foulReasonsEn.push('Double-Hit foul');
+    }
 
     if (foulReasonsZh.length > 0) {
       if (ninePotted || nineJumped) {

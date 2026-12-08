@@ -16,6 +16,8 @@ export interface HudGuideContext {
   aimedBallId: number | null;
   predictedPocketIndex: number | null;
   isAITurn: boolean;
+  doubleHitMinElevDeg?: number | null;
+  touchingBallIds?: number[];
 }
 
 export interface HudCallbacks {
@@ -640,13 +642,40 @@ export class HudOverlay {
       }
     }
 
+    // Live Double-Hit pre-strike warning & Snooker Touching Ball badge
+    const extraPills: string[] = [];
+    if (!guide.isAITurn && (guide.phase === 'AIMING' || guide.phase === 'STROKE')) {
+      if (hud.mode === 'snooker' && guide.touchingBallIds && guide.touchingBallIds.length > 0) {
+        const touchingLegal = guide.touchingBallIds.some((id) => legalSet.has(id));
+        if (touchingLegal) {
+          extraPills.push(
+            `<span class="aim-pill info">${
+              isZh
+                ? '● 贴球 (Touching Ball)：请朝远离方向击打，自动计合法首碰'
+                : '● Touching Ball: Play away without moving it (counts as contact)'
+            }</span>`
+          );
+        }
+      }
+      if (guide.doubleHitMinElevDeg && guide.doubleHitMinElevDeg > 0) {
+        extraPills.push(
+          `<span class="aim-pill illegal">⚠ ${
+            isZh
+              ? `连击风险：按 B 抬杆至 ≥${guide.doubleHitMinElevDeg}° 或偏切出杆`
+              : `Double-Hit Risk: Elevate ≥${guide.doubleHitMinElevDeg}° (B) or cut away`
+          }</span>`
+        );
+      }
+    }
+    const allStatusHtml = [statusPillHtml, ...extraPills].filter(Boolean).join('');
+
     return `
       <div class="tg-main">
         <span class="tg-label">${isZh ? '下一步' : 'NEXT'}</span>
         <div class="tg-balls">${ballsIconsHtml}</div>
         <span class="tg-text">${actionHint}</span>
       </div>
-      ${statusPillHtml ? `<div class="tg-status">${statusPillHtml}</div>` : ''}
+      ${allStatusHtml ? `<div class="tg-status" style="gap:6px;flex-wrap:wrap;justify-content:center">${allStatusHtml}</div>` : ''}
     `;
   }
 

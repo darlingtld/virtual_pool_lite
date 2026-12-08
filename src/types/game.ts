@@ -13,6 +13,11 @@ export type FeltTheme =
   | 'burgundy';
 
 export type AimAssistLevel = 'full' | 'ghost' | 'off';
+export type TableConditionPreset = 'club' | 'tournament' | 'pro_tight';
+
+export type ClothSpeedSetting = 'slow' | 'standard' | 'fast';
+
+export type PocketTightnessSetting = 'club' | 'standard' | 'pro_tight';
 
 export type CameraMode = 'aim' | 'walk' | 'overhead' | 'follow';
 
@@ -82,6 +87,8 @@ export interface CueStrike {
   tipX: number;
   /** Vertical tip offset normalized to ball radius (-0.85..+0.85, + = topspin/follow) */
   tipY: number;
+  /** When true, striking flat inside the Double-Hit hazard zone records a Double-Hit foul */
+  enforceDoubleHit?: boolean;
 }
 
 export interface PocketSpec {
@@ -90,11 +97,25 @@ export interface PocketSpec {
   /** Pocket mouth center on playing surface */
   x: number;
   z: number;
-  /** Drop center (slightly recessed into rail) */
+  /** Midpoint of the two jaw noses (mouth line origin) */
+  mouthX: number;
+  mouthZ: number;
+  /** Unit vector pointing from mouth line into pocket throat/basket */
+  inX: number;
+  inZ: number;
+  /** Slate shelf depth from mouth line to curved drop lip (meters) */
+  shelfDepth: number;
+  /** Circular slate drop opening center */
   dropX: number;
   dropZ: number;
-  /** Drop radius */
+  /** Circular slate drop opening radius */
   dropRadius: number;
+  /** Semicircular back liner center & radius */
+  linerX: number;
+  linerZ: number;
+  linerRadius: number;
+  /** Vertical back-draft angle (radians) directing sub-rim liner hits downward */
+  backDraftRad: number;
   /** Corner vs side pocket */
   kind: 'corner' | 'side';
 }
@@ -120,16 +141,21 @@ export interface TableSpec {
   muBallBall: number;
   eBall: number;
   eCushion: number;
+  /** Hard rubber jaw-facing restitution (typically higher than cushion) */
+  eJaw: number;
+  /** Damped pocket back-liner restitution */
+  eLiner: number;
   cushionHeight: number;
   headStringX: number; // baulk line / head string X
   footSpotX: number;
   centerSpotX: number;
   dRadius: number; // >0 for snooker D-zone
+  condition: TableConditionPreset;
   pockets: PocketSpec[];
 }
 
 export interface ImpactEvent {
-  type: 'cue_hit' | 'miscue' | 'ball_ball' | 'cushion' | 'jaw' | 'pocket';
+  type: 'cue_hit' | 'miscue' | 'ball_ball' | 'cushion' | 'jaw' | 'liner' | 'pocket';
   time: number;
   ballA: number;
   ballB?: number;
@@ -149,6 +175,10 @@ export interface ShotEvents {
   allCushionContacts: Set<number>;
   cueBallScratched: boolean;
   jumpedOffTable: number[];
+  doubleHit?: boolean;
+  doubleHitFoul?: boolean;
+  touchingBallIds?: number[];
+  touchingBallMoved?: boolean;
   impacts: ImpactEvent[];
   duration: number;
 }
@@ -238,9 +268,13 @@ export interface GameSettings {
   opponentType: OpponentType;
   aiDifficulty: AIDifficulty;
   feltTheme: FeltTheme;
+  tableCondition: TableConditionPreset;
+  clothSpeedOverride: ClothSpeedSetting | null;
+  pocketTightnessOverride: PocketTightnessSetting | null;
+  enforceDoubleHit: boolean;
   strokeMode: StrokeMode;
   aimAssist: AimAssistLevel;
-  sensitivity: number; // 0.3..2.5
+  sensitivity: number; // 0.15..2.4
   soundEnabled: boolean;
   language: Language;
 }
