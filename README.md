@@ -4,11 +4,11 @@
 
 ## 下载与安装 (macOS Apple Silicon)
 
-直接前往 [GitHub Releases (`v1.2.1`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.1) 下载安装包：
+直接前往 [GitHub Releases (`v1.2.2`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.2) 下载安装包：
 
-- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.1-macos-arm64.dmg`
+- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.2-macos-arm64.dmg`
   双击打开后，将 `LeaffishPool.app` 拖入右侧 `Applications` 文件夹即可。
-- **ZIP 便携压缩包**：`LeaffishPool-v1.2.1-macos-arm64.zip`
+- **ZIP 便携压缩包**：`LeaffishPool-v1.2.2-macos-arm64.zip`
   解压后即可直接运行 `LeaffishPool.app`。
 > **首次打开提示**：当前安装包采用本地 ad-hoc 签名，未经过 Apple 公证。如 macOS 提示"无法验证开发者"或"已损坏"，在终端运行一次以下命令移除下载隔离属性即可正常启动：
 >
@@ -79,10 +79,10 @@ bun run test
 bun run typecheck
 
 # 构建并签名原生 macOS App (输出到 build/LeaffishPool.app)
-./scripts/build-mac-app.sh 1.2.1
+./scripts/build-mac-app.sh 1.2.2
 
 # 打包可分发的 macOS DMG 与 ZIP 安装包 (输出到 build/)
-./scripts/package-dmg.sh 1.2.1
+./scripts/package-dmg.sh 1.2.2
 ```
 
 ## 目录结构

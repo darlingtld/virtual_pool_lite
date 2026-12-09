@@ -59,6 +59,44 @@ export function computeVP4StrokeSpeed(
   return Math.min(capSpeed, Math.min(9.2, rawSpeed));
 }
 
+export type AimSpeedModifier = 'normal' | 'fine' | 'fast';
+
+/**
+ * Precision mouse horizontal aiming curve:
+ * - Slow nudges (1..6 px/frame) stay ultra-fine (~0.0031°/px normal, ~0.00038°/px with Shift)
+ *   so long 2m-3m thin cuts line up to sub-millimeter precision without overshoot.
+ * - Deliberate fast sweeps (>6 px/frame) accelerate smoothly so turning across the table stays effortless.
+ */
+export function computeAimMouseDeltaRad(
+  dx: number,
+  sens: number,
+  modifier: AimSpeedModifier = 'normal'
+): number {
+  const mult = modifier === 'fine' ? 0.12 : modifier === 'fast' ? 4.2 : 1.0;
+  const absDx = Math.abs(dx);
+  const ramp = absDx > 6 ? Math.min(9.0, Math.pow((absDx - 6) / 18.0, 1.55)) : 0;
+  const gain = 0.000055 * (1 + ramp);
+  return dx * gain * sens * mult;
+}
+
+/**
+ * Progressive keyboard aiming rate (rad/s) for A/D and Left/Right arrows:
+ * - Short taps (<0.28s) run at ultra-fine 0.038 rad/s (~2.2°/s) for effortless micro-nudging.
+ * - Holding >0.28s ramps smoothly up to 0.24 rad/s for wide table sweeps.
+ * - Shift locks to sniper 0.0045 rad/s (~0.26°/s); Alt runs fast 0.45 rad/s.
+ */
+export function computeAimKeyYawRate(
+  holdSec: number,
+  sens: number,
+  modifier: AimSpeedModifier = 'normal'
+): number {
+  if (modifier === 'fine') return 0.0045 * sens;
+  if (modifier === 'fast') return 0.45 * sens;
+  const t = Math.max(0, Math.min(1, (holdSec - 0.28) / 0.85));
+  const smooth = t * t * (3 - 2 * t);
+  return (0.038 + 0.202 * smooth) * sens;
+}
+
 export interface CueControlState {
   yaw: number;
   elevationDeg: number;
@@ -151,6 +189,7 @@ export class CueController {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private hasPointerPos = false;
+  private aimKeyHoldSec = 0;
   // VP4 push-pull stroke tracking (1:1 physical cue displacement + 65ms sliding velocity window)
   private strokePosMeters = 0;
   private swingPeakBackMeters = 0;
@@ -268,22 +307,29 @@ export class CueController {
   }
 
   public update(dt: number): void {
-    if (!this.cb.canInteract() || this.cb.isLayoutEditing()) return;
-    // Keyboard fine aiming & camera pitch fallback (ultra-smooth normal + microscopic Shift micro-aim)
+    if (!this.cb.canInteract() || this.cb.isLayoutEditing()) {
+      this.aimKeyHoldSec = 0;
+      return;
+    }
+    // Keyboard fine aiming with progressive tap-to-hold ramp + microscopic Shift micro-aim
     const sens = this.cb.getSensitivity();
     const isFine = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-    const yawRate = (isFine ? 0.012 : 0.18) * sens;
-    if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) {
-      this.state.yaw -= yawRate * dt;
-    }
-    if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) {
-      this.state.yaw += yawRate * dt;
+    const isFast = this.keys.has('AltLeft') || this.keys.has('AltRight');
+    const mod: AimSpeedModifier = isFine ? 'fine' : isFast ? 'fast' : 'normal';
+    const turningLeft = this.keys.has('ArrowLeft') || this.keys.has('KeyA');
+    const turningRight = this.keys.has('ArrowRight') || this.keys.has('KeyD');
+    if (turningLeft !== turningRight) {
+      const yawRate = computeAimKeyYawRate(this.aimKeyHoldSec, sens, mod);
+      this.state.yaw += (turningRight ? 1 : -1) * yawRate * dt;
+      this.aimKeyHoldSec = Math.min(2.0, this.aimKeyHoldSec + dt);
+    } else {
+      this.aimKeyHoldSec = 0;
     }
     if (this.keys.has('ArrowUp')) {
-      this.cb.onAimPitchDelta((isFine ? 6 : 22) * dt);
+      this.cb.onAimPitchDelta((isFine ? 4 : 16) * dt);
     }
     if (this.keys.has('ArrowDown')) {
-      this.cb.onAimPitchDelta(-(isFine ? 6 : 22) * dt);
+      this.cb.onAimPitchDelta(-(isFine ? 4 : 16) * dt);
     }
     if (this.state.isCharging) {
       const cap = this.state.powerLimit;
@@ -441,19 +487,13 @@ export class CueController {
       return;
     }
 
-    // 6. Standard aiming: ultra-fine slow-move precision (0.009 deg/px normal, 0.0007 deg/px with Shift)
-    // ramping smoothly only on deliberate fast mouse sweeps so thin cut shots line up effortlessly.
-    let speedMult = 1.0;
-    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) {
-      speedMult = 0.08;
-    } else if (this.keys.has('AltLeft') || this.keys.has('AltRight')) {
-      speedMult = 3.2;
-    }
-
-    const absDx = Math.abs(dx);
-    const adaptiveGain = 0.00016 * (1 + Math.min(5.5, Math.pow(absDx / 9.0, 1.35)));
-    this.state.yaw += dx * adaptiveGain * sens * speedMult;
-    this.cb.onAimPitchDelta(dy * 0.042 * sens * Math.min(1.2, speedMult));
+    // 6. Standard aiming: sub-millimeter slow-nudge precision with smooth fast-sweep ramp
+    const isFine = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const isFast = this.keys.has('AltLeft') || this.keys.has('AltRight');
+    const mod: AimSpeedModifier = isFine ? 'fine' : isFast ? 'fast' : 'normal';
+    this.state.yaw += computeAimMouseDeltaRad(dx, sens, mod);
+    const pitchMult = isFine ? 0.15 : isFast ? 1.3 : 1.0;
+    this.cb.onAimPitchDelta(dy * 0.026 * sens * pitchMult);
   }
 
   private beginStrokeOrCharge(): void {
@@ -839,10 +879,8 @@ export class CueController {
       } else if (e.code === 'KeyR') {
         this.resetSpinAndElevation();
       } else if (e.code === 'Comma' || e.code === 'Period') {
-        if (this.cb.isAimCameraActive()) {
-          const step = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.00002 : 0.0001;
-          this.state.yaw += e.code === 'Period' ? step : -step;
-        }
+        const step = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 0.00001 : 0.00005;
+        this.state.yaw += e.code === 'Period' ? step : -step;
       } else if (e.code === 'BracketLeft' || e.code === 'Minus' || e.code === 'KeyQ') {
         this.adjustPowerLimit(-0.05);
       } else if (e.code === 'BracketRight' || e.code === 'Equal' || e.code === 'KeyW') {

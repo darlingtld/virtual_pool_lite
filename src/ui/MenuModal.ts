@@ -902,7 +902,7 @@ export class MenuModal {
 
               <div class="menu-section inline-row">
                 <label class="sec-label">${zh ? '灵敏度' : 'Sensitivity'}: <span id="m-sens-v">${draft.sensitivity.toFixed(2)}x</span></label>
-                <input type="range" id="m-sens" min="0.15" max="2.4" step="0.05" value="${draft.sensitivity}" />
+                <input type="range" id="m-sens" min="0.10" max="2.4" step="0.05" value="${draft.sensitivity}" />
               </div>
 
               <div class="menu-section inline-row">
@@ -1042,7 +1042,7 @@ export class MenuModal {
       const sensVal = this.root.querySelector<HTMLElement>('#m-sens-v');
       sensInput?.addEventListener('input', () => {
         draft.sensitivity = Number(sensInput.value);
-        if (sensVal) sensVal.textContent = `${draft.sensitivity.toFixed(1)}x`;
+        if (sensVal) sensVal.textContent = `${draft.sensitivity.toFixed(2)}x`;
       });
 
       this.root.querySelector('#m-sound')?.addEventListener('click', () => {
