@@ -34,6 +34,8 @@ export class Chinese8BallEngine implements RuleEngine {
   private lastBannerZh = '开球局 — 请在开球线后击球';
   private lastBannerEn = 'Break shot — cue ball behind head string';
   private breaker: PlayerIndex = 0;
+  private kitchenRestrictionActive = false;
+  private preShotKitchenIds: Set<number> | null = null;
 
   public createInitialRack(): BallState[] {
     const R = this.spec.ballRadius;
@@ -101,6 +103,8 @@ export class Chinese8BallEngine implements RuleEngine {
     this.winReasonEn = '';
     this.lastBannerZh = '开球局 — 请在开球线后击球';
     this.lastBannerEn = 'Break shot — cue ball behind head string';
+    this.kitchenRestrictionActive = false;
+    this.preShotKitchenIds = null;
     return this.createInitialRack();
   }
 
@@ -152,6 +156,20 @@ export class Chinese8BallEngine implements RuleEngine {
     // Not used in Chinese 8-Ball
   }
 
+  public capturePreShotState(balls: BallState[]): void {
+    if (this.kitchenRestrictionActive) {
+      const inKitchen = new Set<number>();
+      for (const b of balls) {
+        if (b.active && !b.pocketed && b.id !== 0 && b.x <= this.spec.headStringX + 1e-4) {
+          inKitchen.add(b.id);
+        }
+      }
+      this.preShotKitchenIds = inKitchen;
+    } else {
+      this.preShotKitchenIds = null;
+    }
+  }
+
   public evaluateShot(
     events: ShotEvents,
     balls: BallState[],
@@ -170,8 +188,28 @@ export class Chinese8BallEngine implements RuleEngine {
 
     // 1. Break shot evaluation
     if (this.isBreakShot) {
+      // Shot-clock timeout before striking: preserve fresh rack and pass break to opponent
+      if (!events.cueHit) {
+        this.activePlayer = opponent;
+        this.ballInHand = 'behind_head_string';
+        this.lastBannerZh = '开球超时 — 换由对方开球';
+        this.lastBannerEn = 'Break shot clock expired — Opponent to break';
+        return {
+          nextPlayer: opponent,
+          foul: true,
+          foulReasonZh: '开球超时',
+          foulReasonEn: 'Break shot clock expired',
+          ballInHand: 'behind_head_string',
+          reSpottedBallIds,
+          frameOver: false,
+          bannerZh: this.lastBannerZh,
+          bannerEn: this.lastBannerEn,
+        };
+      }
+
       this.isBreakShot = false;
       this.ballInHand = 'none';
+      this.kitchenRestrictionActive = false;
 
       // Count distinct object balls touching a cushion during break
       const objectRailHits = [...events.allCushionContacts].filter((id) => id !== 0).length;
@@ -188,23 +226,28 @@ export class Chinese8BallEngine implements RuleEngine {
 
       if (scratched || otherJumped || events.firstContactBallId === null) {
         this.activePlayer = opponent;
-        this.ballInHand = 'anywhere';
+        // CBSA / WPA 8-Ball: break scratch/foul awards Ball-in-Hand behind the head string
+        this.ballInHand = 'behind_head_string';
+        this.kitchenRestrictionActive = true;
         placeCueBall(balls, this.spec.headStringX - 0.12, 0, this.spec);
-        this.lastBannerZh = scratched ? '开球白球落袋 — 对方全场自由球' : '开球犯规 — 对方全场自由球';
-        this.lastBannerEn = scratched ? 'Scratch on break — Opponent Ball-in-Hand' : 'Break foul — Opponent Ball-in-Hand';
+        this.lastBannerZh = scratched
+          ? '开球白球落袋 — 对方开球线后自由球'
+          : '开球犯规 — 对方开球线后自由球';
+        this.lastBannerEn = scratched
+          ? 'Scratch on break — Opponent Ball-in-Hand behind head string'
+          : 'Break foul — Opponent Ball-in-Hand behind head string';
         return {
           nextPlayer: opponent,
           foul: true,
           foulReasonZh: this.lastBannerZh,
           foulReasonEn: this.lastBannerEn,
-          ballInHand: 'anywhere',
+          ballInHand: 'behind_head_string',
           reSpottedBallIds,
           frameOver: false,
           bannerZh: this.lastBannerZh,
           bannerEn: this.lastBannerEn,
         };
       }
-
       if (!legalBreakDrive) {
         // Illegal break (< 4 rails and no pot) -> offer opponent choices
         this.activePlayer = opponent;
@@ -269,6 +312,10 @@ export class Chinese8BallEngine implements RuleEngine {
 
     // 2. Post-break normal play
     this.ballInHand = 'none';
+    const wasKitchenRestricted = this.kitchenRestrictionActive;
+    const kitchenIdsBefore = this.preShotKitchenIds;
+    this.kitchenRestrictionActive = false;
+    this.preShotKitchenIds = null;
     const shooterGroupBefore = this.playerGroup[shooter];
     const hitFirst = events.firstContactBallId;
     // Check legality against pre-shot ball kind (cannot use getLegalTargetIds(balls) because a ball potted on this shot is already marked pocketed!)
@@ -290,12 +337,29 @@ export class Chinese8BallEngine implements RuleEngine {
       foulReasonsZh.push('白球落袋');
       foulReasonsEn.push('Cue ball scratch');
     }
-    if (hitFirst === null) {
+    if (!events.cueHit) {
+      foulReasonsZh.push('击球超时');
+      foulReasonsEn.push('Shot clock expired');
+    } else if (hitFirst === null) {
       foulReasonsZh.push('未击中任何目标球');
       foulReasonsEn.push('No ball contacted');
     } else if (!hitLegalFirst) {
       foulReasonsZh.push('先击中非本方目标球');
       foulReasonsEn.push('Wrong ball contacted first');
+    } else if (wasKitchenRestricted && kitchenIdsBefore && firstBall && kitchenIdsBefore.has(firstBall.id)) {
+      const hasLegalOutsideKitchen = balls.some(
+        (b) =>
+          b.id !== 0 &&
+          (b.active || pottedNonCue.some((p) => p.ballId === b.id)) &&
+          (shooterGroupBefore === 'open'
+            ? b.kind === 'solid' || b.kind === 'stripe'
+            : b.kind === shooterGroupBefore) &&
+          !kitchenIdsBefore.has(b.id)
+      );
+      if (hasLegalOutsideKitchen) {
+        foulReasonsZh.push('线后自由球直接击打线内目标球');
+        foulReasonsEn.push('Shot ball inside kitchen from behind head string');
+      }
     }
     if (noRailFoul && hitFirst !== null) {
       foulReasonsZh.push('击球后无球进袋且无球碰库');
@@ -338,7 +402,15 @@ export class Chinese8BallEngine implements RuleEngine {
           reSpottedBallIds
         );
       }
-      if (pocketCall !== null && eightPottedEntry.pocketIndex !== pocketCall) {
+      if (pocketCall === null) {
+        return this.finishFrame(
+          opponent,
+          '未指定袋口打进8号球，判负',
+          '8-ball potted without calling a pocket — loss of frame',
+          reSpottedBallIds
+        );
+      }
+      if (eightPottedEntry.pocketIndex !== pocketCall) {
         return this.finishFrame(
           opponent,
           '8号球未进指定袋口，判负',
@@ -380,13 +452,21 @@ export class Chinese8BallEngine implements RuleEngine {
 
     // 5. Legal shot without 8-ball potted
     let pottedOwnGroup = false;
+    let mixedOpenPot = false;
     if (shooterGroupBefore === 'open') {
-      const firstClaimable = pottedNonCue.find((p) => p.ballId !== 8);
-      if (firstClaimable) {
-        const claimed: 'solid' | 'stripe' = firstClaimable.ballId < 8 ? 'solid' : 'stripe';
-        const other: 'solid' | 'stripe' = claimed === 'solid' ? 'stripe' : 'solid';
-        this.playerGroup[shooter] = claimed;
-        this.playerGroup[opponent] = other;
+      const pottedSolids = pottedNonCue.filter((p) => p.ballId >= 1 && p.ballId <= 7);
+      const pottedStripes = pottedNonCue.filter((p) => p.ballId >= 9 && p.ballId <= 15);
+      if (pottedSolids.length > 0 && pottedStripes.length === 0) {
+        this.playerGroup[shooter] = 'solid';
+        this.playerGroup[opponent] = 'stripe';
+        pottedOwnGroup = true;
+      } else if (pottedStripes.length > 0 && pottedSolids.length === 0) {
+        this.playerGroup[shooter] = 'stripe';
+        this.playerGroup[opponent] = 'solid';
+        pottedOwnGroup = true;
+      } else if (pottedSolids.length > 0 && pottedStripes.length > 0) {
+        // CBSA Rule 3.4: potting both solids & stripes on an open table keeps table OPEN and continues turn
+        mixedOpenPot = true;
         pottedOwnGroup = true;
       }
     } else if (shooterGroupBefore === 'solid' || shooterGroupBefore === 'stripe') {
@@ -399,14 +479,16 @@ export class Chinese8BallEngine implements RuleEngine {
     this.calledPocketIndex = null;
 
     if (pottedOwnGroup) {
-      const grpTextZh =
-        this.playerGroup[shooter] === 'eight'
+      const grpTextZh = mixedOpenPot
+        ? '同时打进全色与花色 — 保持开放球局继续击球'
+        : this.playerGroup[shooter] === 'eight'
           ? '本方球已清台，请指定袋口击打8号球'
           : this.playerGroup[shooter] === 'solid'
             ? '全色球进袋 — 继续击球'
             : '花色球进袋 — 继续击球';
-      const grpTextEn =
-        this.playerGroup[shooter] === 'eight'
+      const grpTextEn = mixedOpenPot
+        ? 'Both groups potted — Table remains open, continue'
+        : this.playerGroup[shooter] === 'eight'
           ? 'Group cleared — Call pocket for 8-ball'
           : this.playerGroup[shooter] === 'solid'
             ? 'Solid potted — Continue'

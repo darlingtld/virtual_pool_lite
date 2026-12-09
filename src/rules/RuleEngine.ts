@@ -22,6 +22,7 @@ export interface RuleEngine {
   setCalledPocket(pocketIndex: number | null): void;
   setNominatedColor(colorNumber: number | null): void;
   setFreeBallTarget(ballId: number | null): void;
+  capturePreShotState?(balls: BallState[]): void;
   evaluateShot(
     events: ShotEvents,
     balls: BallState[],

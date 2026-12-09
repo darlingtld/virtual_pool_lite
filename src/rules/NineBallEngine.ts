@@ -22,7 +22,9 @@ export class NineBallEngine implements RuleEngine {
   public framesWon: [number, number] = [0, 0];
 
   private consecutiveFouls: [number, number] = [0, 0];
+  private playerPots: [number, number] = [0, 0];
   private isBreakShot = true;
+  private threePointBreak = false;
   private pushOutActive = false;
   private ballInHand: 'none' | 'behind_head_string' | 'd_zone' | 'anywhere' = 'behind_head_string';
   private frameOver = false;
@@ -51,17 +53,17 @@ export class NineBallEngine implements RuleEngine {
       })
     );
 
-    // Diamond rack: 1 on foot spot, 9 in center
+    // Official WPA 9-ball diamond rack: 1 on foot spot, 9 in center, 2 on rear apex
     const positions: Array<{ num: number; row: number; colOffset: number }> = [
       { num: 1, row: 0, colOffset: 0 },
-      { num: 2, row: 1, colOffset: -0.5 },
+      { num: 8, row: 1, colOffset: -0.5 },
       { num: 3, row: 1, colOffset: 0.5 },
       { num: 4, row: 2, colOffset: -1.0 },
       { num: 9, row: 2, colOffset: 0 },
       { num: 5, row: 2, colOffset: 1.0 },
       { num: 6, row: 3, colOffset: -0.5 },
       { num: 7, row: 3, colOffset: 0.5 },
-      { num: 8, row: 4, colOffset: 0 },
+      { num: 2, row: 4, colOffset: 0 },
     ];
 
     for (const p of positions) {
@@ -84,6 +86,7 @@ export class NineBallEngine implements RuleEngine {
   public startNewFrame(breaker: PlayerIndex = 0): BallState[] {
     this.activePlayer = breaker;
     this.consecutiveFouls = [0, 0];
+    this.playerPots = [0, 0];
     this.isBreakShot = true;
     this.pushOutActive = false;
     this.ballInHand = 'behind_head_string';
@@ -132,6 +135,10 @@ export class NineBallEngine implements RuleEngine {
     // Not used in 9-Ball
   }
 
+  public setThreePointBreak(enabled: boolean): void {
+    this.threePointBreak = enabled;
+  }
+
   public evaluateShot(events: ShotEvents, balls: BallState[]): TurnDecision {
     const shooter = this.activePlayer;
     const opponent: PlayerIndex = shooter === 0 ? 1 : 0;
@@ -168,14 +175,22 @@ export class NineBallEngine implements RuleEngine {
         }
       }
 
-      if (scratched || otherJumped || nineJumped) {
+      if (scratched || otherJumped || nineJumped || events.doubleHitFoul) {
         return this.handleFoul(
           shooter,
           opponent,
           balls,
           reSpottedBallIds,
-          scratched ? '推杆白球落袋' : '推杆球跳出台面',
-          scratched ? 'Scratch on Push Out' : 'Ball jumped off table on Push Out',
+          scratched
+            ? '推杆白球落袋'
+            : events.doubleHitFoul
+              ? '推杆连击犯规'
+              : '推杆球跳出台面',
+          scratched
+            ? 'Scratch on Push Out'
+            : events.doubleHitFoul
+              ? 'Double-Hit foul on Push Out'
+              : 'Ball jumped off table on Push Out',
           scratched
         );
       }
@@ -209,6 +224,34 @@ export class NineBallEngine implements RuleEngine {
 
     // 2. Break shot
     if (this.isBreakShot) {
+      // Shot-clock timeout before breaking: record foul but preserve racked break for opponent
+      if (!events.cueHit) {
+        this.consecutiveFouls[shooter] += 1;
+        if (this.consecutiveFouls[shooter] >= 3) {
+          return this.finishFrame(
+            opponent,
+            '连续 3 次犯规（开球超时），判负！',
+            '3 consecutive fouls (Break shot clock expired) — Loss of frame!',
+            reSpottedBallIds
+          );
+        }
+        this.activePlayer = opponent;
+        this.ballInHand = 'behind_head_string';
+        this.lastBannerZh = '开球超时犯规 — 换由对方开球';
+        this.lastBannerEn = 'Break shot clock foul — Opponent to break';
+        return {
+          nextPlayer: opponent,
+          foul: true,
+          foulReasonZh: '开球超时',
+          foulReasonEn: 'Break shot clock expired',
+          ballInHand: 'behind_head_string',
+          reSpottedBallIds,
+          frameOver: false,
+          bannerZh: this.lastBannerZh,
+          bannerEn: this.lastBannerEn,
+        };
+      }
+
       this.isBreakShot = false;
       const objectRailHits = [...events.allCushionContacts].filter((id) => id !== 0).length;
       const hitOneFirst = events.firstContactBallId === 1;
@@ -252,8 +295,51 @@ export class NineBallEngine implements RuleEngine {
         );
       }
 
+      // Optional WPA Tournament 3-Point Break Rule: distinct (potted + crossed head string) >= 3
+      if (this.threePointBreak) {
+        const breakPointSet = new Set<number>([
+          ...pottedNonCue.map((p) => p.ballId),
+          ...[...(events.headStringCrossings ?? [])].filter((id) => id !== 0),
+        ]);
+        if (breakPointSet.size < 3) {
+          if (ninePotted) {
+            const nineBall = balls.find((b) => b.id === 9);
+            if (nineBall) {
+              reSpotBallOnAxis(nineBall, this.spec.footSpotX, 0, balls, this.spec);
+              reSpottedBallIds.push(9);
+            }
+          }
+          this.consecutiveFouls[shooter] = 0;
+          this.activePlayer = opponent;
+          this.lastBannerZh = `开球违例（三球过线仅得 ${breakPointSet.size} 分，需至少 3 分）`;
+          this.lastBannerEn = `Illegal 3-Point Break (${breakPointSet.size}/3 points)`;
+          return {
+            nextPlayer: opponent,
+            foul: false,
+            ballInHand: 'none',
+            reSpottedBallIds,
+            pendingDecision: {
+              kind: 'illegal_break',
+              titleZh: '三球过线开球违例 — 选择处理方式',
+              titleEn: '3-Point Break Violation — Choose Action',
+              detailZh: `开球进球与过开球线球数合计仅 ${breakPointSet.size} 分（WPA 赛级规则需 ≥ 3 分）。`,
+              detailEn: `Break scored only ${breakPointSet.size} points (WPA 3-Point Break requires 3+).`,
+              forPlayer: opponent,
+              choices: [
+                { id: 'illegal_break_accept', labelZh: '接受当前局面击球', labelEn: 'Accept table and shoot' },
+                { id: 'illegal_break_pass_back', labelZh: '退回给开球方击球', labelEn: 'Pass shot back to breaker' },
+              ],
+            },
+            frameOver: false,
+            bannerZh: this.lastBannerZh,
+            bannerEn: this.lastBannerEn,
+          };
+        }
+      }
+
       // Legal break resets shooter's foul counter
       this.consecutiveFouls[shooter] = 0;
+      this.playerPots[shooter] += pottedNonCue.length;
 
       if (ninePotted) {
         return this.finishFrame(
@@ -263,7 +349,6 @@ export class NineBallEngine implements RuleEngine {
           reSpottedBallIds
         );
       }
-
       if (pottedNonCue.length > 0) {
         // Legal break with pot -> breaker may still opt for Push Out in WPA 9-ball
         this.lastBannerZh = '合法开球进球 — 可直接击球或宣布推杆';
@@ -329,7 +414,10 @@ export class NineBallEngine implements RuleEngine {
       foulReasonsZh.push('白球落袋');
       foulReasonsEn.push('Scratch');
     }
-    if (events.firstContactBallId === null) {
+    if (!events.cueHit) {
+      foulReasonsZh.push('击球超时');
+      foulReasonsEn.push('Shot clock expired');
+    } else if (events.firstContactBallId === null) {
       foulReasonsZh.push('未击中目标球');
       foulReasonsEn.push('No ball contacted');
     } else if (!hitLowestFirst) {
@@ -368,8 +456,9 @@ export class NineBallEngine implements RuleEngine {
       );
     }
 
-    // Legal non-push shot: reset shooter's consecutive foul counter!
+    // Legal non-push shot: reset shooter's foul counter and credit shooter's pots
     this.consecutiveFouls[shooter] = 0;
+    this.playerPots[shooter] += pottedNonCue.length;
 
     if (ninePotted) {
       return this.finishFrame(
@@ -468,11 +557,17 @@ export class NineBallEngine implements RuleEngine {
       };
     }
 
-    if (choiceId === 'push_pass_back') {
+    if (choiceId === 'push_pass_back' || choiceId === 'illegal_break_pass_back') {
       const other: PlayerIndex = this.activePlayer === 0 ? 1 : 0;
       this.activePlayer = other;
-      this.lastBannerZh = '对方退回球权 — 请继续击球';
-      this.lastBannerEn = 'Shot passed back — Your turn';
+      this.lastBannerZh =
+        choiceId === 'illegal_break_pass_back'
+          ? '对手退回球权 — 请由开球方继续击球'
+          : '对方退回球权 — 请继续击球';
+      this.lastBannerEn =
+        choiceId === 'illegal_break_pass_back'
+          ? 'Breaker required to play on'
+          : 'Shot passed back — Your turn';
       return {
         nextPlayer: other,
         foul: false,
@@ -483,7 +578,6 @@ export class NineBallEngine implements RuleEngine {
         bannerEn: this.lastBannerEn,
       };
     }
-
     // play_normal or push_accept
     this.pushOutActive = false;
     this.lastBannerZh = '正常击球';
@@ -533,7 +627,6 @@ export class NineBallEngine implements RuleEngine {
 
   public getHudState(balls: BallState[]): HudSnapshot {
     const lowest = this.getLowestBall(balls);
-    const pottedCount = 9 - balls.filter((b) => b.active && !b.pocketed && b.id !== 0).length;
     const targetDescZh = this.pushOutActive
       ? '推杆模式 (Push Out)'
       : lowest
@@ -552,14 +645,14 @@ export class NineBallEngine implements RuleEngine {
         {
           nameZh: '玩家 1',
           nameEn: 'Player 1',
-          score: pottedCount,
+          score: this.playerPots[0],
           consecutiveFouls: this.consecutiveFouls[0],
           framesWon: this.framesWon[0],
         },
         {
           nameZh: '玩家 2',
           nameEn: 'Player 2',
-          score: pottedCount,
+          score: this.playerPots[1],
           consecutiveFouls: this.consecutiveFouls[1],
           framesWon: this.framesWon[1],
         },

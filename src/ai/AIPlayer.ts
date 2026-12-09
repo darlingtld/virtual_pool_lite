@@ -230,7 +230,11 @@ export class AIPlayer {
    * Decide response to rule modals when AI is the choosing player.
    */
   public chooseDecision(decision: PendingDecision): string {
-    if (decision.kind === 'illegal_break') return 'rebreak';
+    if (decision.kind === 'illegal_break') {
+      return decision.choices.some((c) => c.id === 'rebreak')
+        ? 'rebreak'
+        : (decision.choices[0]?.id ?? '');
+    }
     if (decision.kind === 'push_out') return 'play_normal';
     if (decision.kind === 'push_out_response') return 'push_accept';
     if (decision.kind === 'snooker_foul') {

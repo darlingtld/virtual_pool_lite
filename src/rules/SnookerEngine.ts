@@ -57,6 +57,16 @@ export class SnookerEngine implements RuleEngine {
   private winner: PlayerIndex | undefined;
   private winReasonZh = '';
   private winReasonEn = '';
+  private preShotSnapshot: {
+    balls: BallState[];
+    phase: SnookerBallOnPhase;
+    sequenceColorNumber: number;
+    nominatedColorNumber: number | null;
+    freeBallActive: boolean;
+    freeBallTargetId: number | null;
+    ballInHand: 'none' | 'behind_head_string' | 'd_zone' | 'anywhere';
+    shooter: PlayerIndex;
+  } | null = null;
   private lastBannerZh = '斯诺克开球 — 请在D区内摆放白球击打红球';
   private lastBannerEn = 'Snooker Break — Place cue ball in D-zone, Red is on';
 
@@ -133,6 +143,7 @@ export class SnookerEngine implements RuleEngine {
     this.winner = undefined;
     this.winReasonZh = '';
     this.winReasonEn = '';
+    this.preShotSnapshot = null;
     this.lastBannerZh = '斯诺克开球 — 请在D区内摆放白球击打红球';
     this.lastBannerEn = 'Snooker Break — Place cue ball in D-zone, Red is on';
     return this.createInitialRack();
@@ -208,6 +219,19 @@ export class SnookerEngine implements RuleEngine {
     this.freeBallTargetId = ballId;
   }
 
+  public capturePreShotState(balls: BallState[]): void {
+    this.preShotSnapshot = {
+      balls: balls.map((b) => ({ ...b })),
+      phase: this.phase,
+      sequenceColorNumber: this.sequenceColorNumber,
+      nominatedColorNumber: this.nominatedColorNumber,
+      freeBallActive: this.freeBallActive,
+      freeBallTargetId: this.freeBallTargetId,
+      ballInHand: this.ballInHand,
+      shooter: this.activePlayer,
+    };
+  }
+
   /**
    * WPBSA color re-spot rule:
    * 1. Own spot if free.
@@ -253,6 +277,23 @@ export class SnookerEngine implements RuleEngine {
     return true;
   }
 
+  private isSnookeredBehindBall(balls: BallState[], blockerId: number): boolean {
+    const cue = balls.find((b) => b.id === 0);
+    if (!cue || cue.pocketed || !cue.active) return false;
+    const targets = this.getNormalTargetIds(balls);
+    if (targets.length === 0) return false;
+    if (!this.isSnookeredOnBallOn(balls)) return false;
+    const withoutBlocker = balls.filter((b) => b.id !== blockerId);
+    for (const id of targets) {
+      const target = withoutBlocker.find((b) => b.id === id);
+      if (!target || !target.active || target.pocketed) continue;
+      if (isBallFullVisible(cue, target, withoutBlocker, this.spec.ballRadius)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public getRemainingPoints(balls: BallState[]): number {
     if (this.phase === 'respotted_black') return 7;
     const reds = this.getActiveReds(balls).length;
@@ -290,9 +331,16 @@ export class SnookerEngine implements RuleEngine {
     const scratched = events.cueBallScratched || events.jumpedOffTable.includes(0);
     const jumpedObj = events.jumpedOffTable.filter((id) => id !== 0);
 
-    // Resolve declared color or free-ball target
+    // Resolve declared color or free-ball target (fallback to firstContactBall when aimAssist is off or on bank shots)
     const wasFreeBall = this.freeBallActive;
-    const freeBallId = declaredBall ?? this.freeBallTargetId;
+    const firstContactBall =
+      events.firstContactBallId !== null
+        ? balls.find((b) => b.id === events.firstContactBallId)
+        : undefined;
+    let freeBallId = declaredBall ?? this.freeBallTargetId;
+    if (wasFreeBall && freeBallId === null && firstContactBall && firstContactBall.id !== 0) {
+      freeBallId = firstContactBall.id;
+    }
 
     // Auto-nominate color if player was on color_after_red and didn't manually click one
     let activeNominatedColor = this.nominatedColorNumber;
@@ -301,9 +349,8 @@ export class SnookerEngine implements RuleEngine {
         const db = balls.find((b) => b.id === declaredBall);
         if (db && db.number >= 2 && db.number <= 7) activeNominatedColor = db.number;
       }
-      if (activeNominatedColor === null && events.firstContactBallId !== null) {
-        const fc = balls.find((b) => b.id === events.firstContactBallId);
-        if (fc && fc.number >= 2 && fc.number <= 7) activeNominatedColor = fc.number;
+      if (activeNominatedColor === null && firstContactBall && firstContactBall.number >= 2 && firstContactBall.number <= 7) {
+        activeNominatedColor = firstContactBall.number;
       }
       if (activeNominatedColor === null) {
         const firstColorPot = pottedBallObjects.find((b) => b.number >= 2 && b.number <= 7);
@@ -315,13 +362,8 @@ export class SnookerEngine implements RuleEngine {
       this.phase === 'color_after_red'
         ? activeNominatedColor ?? 4
         : this.getCurrentBallOnValue();
-
-    const firstContactBall =
-      events.firstContactBallId !== null
-        ? balls.find((b) => b.id === events.firstContactBallId)
-        : undefined;
-
-    // Determine whether first contact and potted balls are legal
+    const wasFinalBlack = this.phase === 'colors_sequence' && this.sequenceColorNumber === 7;
+    const preShotBallInHand = this.ballInHand;
     let foulPenalty = 0;
     const foulReasonsZh: string[] = [];
     const foulReasonsEn: string[] = [];
@@ -343,32 +385,46 @@ export class SnookerEngine implements RuleEngine {
       }
     }
     // WPBSA Touching Ball rule: if cue ball touches a ball on at address, playing away without moving it
-    // automatically counts as legal first contact; pushing/moving the touching ball is a foul.
-    const touchingOnBall = (events.touchingBallIds ?? [])
+    // automatically counts as legal first contact; pushing/moving any touching ball is a foul.
+    const touchingBalls = (events.touchingBallIds ?? [])
       .map((id) => balls.find((b) => b.id === id))
-      .find(
-        (tb): tb is BallState =>
-          tb !== undefined &&
-          ((wasFreeBall && freeBallId !== null && tb.id === freeBallId) ||
-            this.isBallOn(tb, activeNominatedColor))
-      );
+      .filter((tb): tb is BallState => tb !== undefined);
+    const touchingOnBall = touchingBalls.find(
+      (tb) =>
+        (wasFreeBall && freeBallId !== null && tb.id === freeBallId) ||
+        this.isBallOn(tb, activeNominatedColor)
+    );
+    const touchingNonOnBall = touchingBalls.find((tb) => tb !== touchingOnBall);
 
-    if (touchingOnBall && events.touchingBallMoved) {
-      registerFoul(
-        touchingOnBall.points,
-        `推动贴球犯规 (${this.ballNameZh(touchingOnBall)})`,
-        `Push foul on touching ball (${this.ballNameEn(touchingOnBall)})`
-      );
+    if (events.touchingBallMoved) {
+      if (touchingOnBall) {
+        registerFoul(
+          touchingOnBall.points,
+          `推动贴球犯规 (${this.ballNameZh(touchingOnBall)})`,
+          `Push foul on touching ball (${this.ballNameEn(touchingOnBall)})`
+        );
+      } else if (touchingNonOnBall) {
+        registerFoul(
+          touchingNonOnBall.points,
+          `推动非目标贴球犯规 (${this.ballNameZh(touchingNonOnBall)})`,
+          `Push foul on touching non-on ball (${this.ballNameEn(touchingNonOnBall)})`
+        );
+      }
     }
 
     if (events.doubleHitFoul) {
       registerFoul(ballOnValue, '连击犯规 (Double-Hit)', 'Double-Hit foul');
     }
 
-    if (!firstContactBall) {
+    let hitBallOnFirst = false;
+    if (!events.cueHit) {
+      registerFoul(ballOnValue, '击球超时犯规', 'Shot clock expired');
+    } else if (!firstContactBall) {
       // Playing away cleanly from a touching ball on satisfies first-contact requirement!
       if (!touchingOnBall) {
         registerFoul(ballOnValue, '未击中目标球', 'Missed ball on');
+      } else {
+        hitBallOnFirst = true;
       }
     } else {
       let legalFirst = false;
@@ -379,6 +435,7 @@ export class SnookerEngine implements RuleEngine {
       } else {
         legalFirst = this.isBallOn(firstContactBall, activeNominatedColor);
       }
+      hitBallOnFirst = legalFirst;
       if (!legalFirst) {
         registerFoul(
           firstContactBall.points,
@@ -387,7 +444,6 @@ export class SnookerEngine implements RuleEngine {
         );
       }
     }
-    // Check potted balls legality
     for (const pb of pottedBallObjects) {
       const legalPot =
         (wasFreeBall && freeBallId !== null && pb.id === freeBallId) ||
@@ -398,6 +454,22 @@ export class SnookerEngine implements RuleEngine {
           `误进非目标球 (${this.ballNameZh(pb)})`,
           `Wrong ball potted (${this.ballNameEn(pb)})`
         );
+      }
+    }
+
+    // WPBSA Section 3 Rule 12(b): Free Ball may not directly snooker opponent behind the nominated ball
+    // (exception: when only Pink and Black remain on the table, i.e., <= 2 object balls left).
+    if (wasFreeBall && foulPenalty === 0 && pottedBallObjects.length === 0 && freeBallId !== null) {
+      const freeBallObj = balls.find((b) => b.id === freeBallId);
+      if (freeBallObj && !this.isBallOn(freeBallObj, activeNominatedColor)) {
+        const activeObjCount = balls.filter((b) => b.active && !b.pocketed && b.id !== 0).length;
+        if (activeObjCount > 2 && this.isSnookeredBehindBall(balls, freeBallId)) {
+          registerFoul(
+            ballOnValue,
+            '自由球直接做斯诺克犯规',
+            'Foul: Snookered opponent directly behind Free Ball'
+          );
+        }
       }
     }
 
@@ -475,19 +547,44 @@ export class SnookerEngine implements RuleEngine {
       this.currentBreak[shooter] = 0;
       this.activePlayer = opponent;
 
+      // WPBSA Section 3 Rule 4(b): When only the Black remains, any foul immediately ends the frame
+      // unless scores are now tied (which triggers Re-spotted Black).
+      if (wasFinalBlack) {
+        return this.resolveEndOfColors(balls, reSpottedBallIds);
+      }
+
       // Update phase based on remaining balls
       this.syncPhaseOnTurnChange(balls, redsRemainingAfter);
 
       if (scratched) {
         this.ballInHand = 'd_zone';
         placeCueBall(balls, SNOOKER_SPOTS.baulkX - 0.14, 0, this.spec);
+      } else if (!events.cueHit && preShotBallInHand === 'd_zone') {
+        this.ballInHand = 'd_zone';
       }
 
-      const snookered = !scratched && this.isSnookeredOnBallOn(balls);
+      const snookered = !scratched && this.ballInHand === 'none' && this.isSnookeredOnBallOn(balls);
+      const remainingAfterFoul = this.getRemainingPoints(balls);
+      const needsSnookers = Math.abs(this.scores[0] - this.scores[1]) > remainingAfterFoul;
+      const canCallMiss =
+        events.cueHit &&
+        !hitBallOnFirst &&
+        !needsSnookers &&
+        this.preShotSnapshot !== null;
+
       const choices: DecisionChoice[] = [
         { id: 'snooker_play', labelZh: '接受当前局面击球', labelEn: 'Play from here' },
         { id: 'snooker_force_again', labelZh: '让对方继续击球', labelEn: 'Force opponent to play again' },
       ];
+      if (canCallMiss) {
+        choices.push({
+          id: 'snooker_foul_and_miss',
+          labelZh: '犯规复位重打 (Foul & Miss)',
+          labelEn: 'Replace & Replay (Foul & Miss)',
+          descriptionZh: '保留罚分，将所有球恢复至击球前原位并要求犯规方重打',
+          descriptionEn: 'Keep penalty points, restore all balls to pre-shot positions, and require replay',
+        });
+      }
       if (snookered) {
         choices.push({
           id: 'snooker_free_ball',
@@ -514,10 +611,14 @@ export class SnookerEngine implements RuleEngine {
           titleEn: `Opponent Foul (+${foulPenalty} pts) — Choose Option`,
           detailZh: snookered
             ? '当前局面构成斯诺克（无法直击目标球两侧），可选择自由球。'
-            : '你可以选择直接击球，或要求犯规方继续击球。',
+            : canCallMiss
+              ? '对方未击中目标球，可接受局面、要求对方续打，或判 Foul & Miss 复位重打。'
+              : '你可以选择直接击球，或要求犯规方继续击球。',
           detailEn: snookered
             ? 'You are snookered on all balls-on — Free Ball is available.'
-            : 'Play from this position or require the offending player to play again.',
+            : canCallMiss
+              ? 'Opponent missed the ball-on — Play, force replay from here, or call Foul & Miss.'
+              : 'Play from this position or require the offending player to play again.',
           forPlayer: opponent,
           choices,
         },
@@ -613,19 +714,23 @@ export class SnookerEngine implements RuleEngine {
 
   private resolveEndOfColors(balls: BallState[], reSpottedBallIds: number[]): TurnDecision {
     if (this.scores[0] === this.scores[1]) {
-      // Re-spotted black tiebreak!
+      // Re-spotted black tiebreak: WPBSA coin toss determines starter from D-zone
       const black = balls.find((b) => b.number === 7);
       if (black) {
         reSpotBallOnAxis(black, SNOOKER_SPOTS.black.x, SNOOKER_SPOTS.black.z, balls, this.spec);
-        reSpottedBallIds.push(black.id);
+        if (!reSpottedBallIds.includes(black.id)) {
+          reSpottedBallIds.push(black.id);
+        }
       }
       placeCueBall(balls, SNOOKER_SPOTS.baulkX - 0.14, 0, this.spec);
+      const starter: PlayerIndex = Math.random() < 0.5 ? 0 : 1;
+      this.activePlayer = starter;
       this.phase = 'respotted_black';
       this.ballInHand = 'd_zone';
-      this.lastBannerZh = '平分！进入争黑加赛（黑球置回黑球点，D区开球）';
-      this.lastBannerEn = 'Scores tied! Re-spotted Black tiebreak from the D';
+      this.lastBannerZh = `平分争黑！掷币由玩家 ${starter + 1} 在 D 区先开球`;
+      this.lastBannerEn = `Scores tied! Coin toss: Player ${starter + 1} breaks Re-spotted Black from the D`;
       return {
-        nextPlayer: this.activePlayer,
+        nextPlayer: starter,
         foul: false,
         ballInHand: 'd_zone',
         reSpottedBallIds,
@@ -664,11 +769,37 @@ export class SnookerEngine implements RuleEngine {
     return COLOR_SPECS.find((c) => c.number === ball.number)?.nameEn ?? `Color ${ball.number}`;
   }
 
-  public applyChoice(choiceId: string, _balls: BallState[]): TurnDecision {
+  public applyChoice(choiceId: string, balls: BallState[]): TurnDecision {
+    if (choiceId === 'snooker_foul_and_miss' && this.preShotSnapshot) {
+      const snap = this.preShotSnapshot;
+      const restored = snap.balls.map((b) => ({ ...b }));
+      balls.splice(0, balls.length, ...restored);
+      this.phase = snap.phase;
+      this.sequenceColorNumber = snap.sequenceColorNumber;
+      this.nominatedColorNumber = snap.nominatedColorNumber;
+      this.freeBallActive = snap.freeBallActive;
+      this.freeBallTargetId = snap.freeBallTargetId;
+      this.ballInHand = snap.ballInHand;
+      this.activePlayer = snap.shooter;
+      this.preShotSnapshot = null;
+      this.lastBannerZh = '已判 Foul & Miss — 恢复原位由犯规方重打';
+      this.lastBannerEn = 'Foul & Miss — Balls replaced, offending player replays';
+      return {
+        nextPlayer: snap.shooter,
+        foul: false,
+        ballInHand: this.ballInHand,
+        reSpottedBallIds: restored.map((b) => b.id),
+        frameOver: false,
+        bannerZh: this.lastBannerZh,
+        bannerEn: this.lastBannerEn,
+      };
+    }
+
     if (choiceId === 'snooker_force_again') {
       const offending: PlayerIndex = this.activePlayer === 0 ? 1 : 0;
       this.activePlayer = offending;
       this.freeBallActive = false;
+      this.preShotSnapshot = null;
       this.lastBannerZh = '要求犯规方继续击球';
       this.lastBannerEn = 'Forcing opponent to play again';
       return {
@@ -681,7 +812,6 @@ export class SnookerEngine implements RuleEngine {
         bannerEn: this.lastBannerEn,
       };
     }
-
     if (choiceId === 'snooker_free_ball') {
       this.freeBallActive = true;
       this.freeBallTargetId = null;

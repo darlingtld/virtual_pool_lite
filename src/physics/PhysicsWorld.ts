@@ -161,6 +161,7 @@ export class PhysicsWorld {
       pottedBalls: [],
       cushionContactsAfterContact: new Set<number>(),
       allCushionContacts: new Set<number>(),
+      headStringCrossings: new Set<number>(),
       cueBallScratched: false,
       jumpedOffTable: [],
       doubleHit: false,
@@ -747,10 +748,7 @@ export class PhysicsWorld {
             } else {
               b.vy += impactSpeed * 0.04;
             }
-            this.shotEvents.allCushionContacts.add(b.id);
-            if (this.hasFirstContact) {
-              this.shotEvents.cushionContactsAfterContact.add(b.id);
-            }
+            // Pocket back-liner contact does NOT count as a table rail/cushion contact
             if (impactSpeed > 0.08) {
               this.shotEvents.impacts.push({
                 type: 'liner',
@@ -1011,8 +1009,16 @@ export class PhysicsWorld {
       }
       if (!anyCollision) break;
     }
-    // 5. Track whether any Touching Ball (gap <= 0.5 mm at address) was moved (Snooker Push/Touching Ball rule)
-    if (this.touchingBallStartPos.size > 0 && !this.shotEvents.touchingBallMoved) {
+    // 5. Track WPA 3-Point Break head-string crossings and initial Touching Ball push displacement
+    if (this.shotEvents.headStringCrossings) {
+      for (let i = 0; i < nBalls; i++) {
+        const b = this.balls[i];
+        if (b.active && !b.pocketed && b.id !== 0 && b.x < this.spec.headStringX) {
+          this.shotEvents.headStringCrossings.add(b.id);
+        }
+      }
+    }
+    if (this.simTime <= 0.08 && this.touchingBallStartPos.size > 0 && !this.shotEvents.touchingBallMoved) {
       for (const [tid, start] of this.touchingBallStartPos.entries()) {
         const tb = this.getBallById(tid);
         if (tb && Math.hypot(tb.x - start.x, tb.z - start.z) > 0.0003) {

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-1.2.2}"
+VERSION="${1:-1.2.3}"
 APP_NAME="LeaffishPool"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
@@ -123,7 +123,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundleIdentifier</key>
     <string>com.leaffish.pool</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleExecutable</key>

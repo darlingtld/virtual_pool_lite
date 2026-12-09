@@ -497,7 +497,11 @@ export class GameApp {
 
   private createEngineForMode(mode: GameMode): RuleEngine {
     if (mode === 'chinese8') return new Chinese8BallEngine();
-    if (mode === 'nineBall') return new NineBallEngine();
+    if (mode === 'nineBall') {
+      const engine = new NineBallEngine();
+      engine.setThreePointBreak(this.settings.tableCondition === 'pro_tight');
+      return engine;
+    }
     return new SnookerEngine();
   }
 
@@ -558,9 +562,10 @@ export class GameApp {
     this.cuePlacementZ = cue?.z ?? 0;
 
     this.controller.state.yaw = 0;
-    if (this.sessionKind === 'match' && this.isAITurn()) {
+    if (this.sessionKind === 'match') {
+      const initialBallInHand = this.engine.getHudState(this.world.balls).ballInHand;
       this.cameraRig.snapToAim(cue, 0, this.world.spec);
-      this.enterTurn('none');
+      this.enterTurn(initialBallInHand);
     } else {
       this.phase = 'AIMING';
       this.cameraRig.snapToAim(cue, 0, this.world.spec);
@@ -681,6 +686,9 @@ export class GameApp {
       return;
     }
 
+    if (this.engine instanceof NineBallEngine) {
+      this.engine.setThreePointBreak(this.settings.tableCondition === 'pro_tight');
+    }
     if (conditionChanged) {
       const spec = this.getActiveTableSpec();
       const prevBalls = this.world.balls;
@@ -901,7 +909,7 @@ export class GameApp {
     this.sound.playClockTick(true);
     const decision = this.engine.evaluateShot(
       {
-        cueHit: true,
+        cueHit: false,
         miscue: false,
         firstContactBallId: null,
         pottedBalls: [],
@@ -1297,6 +1305,9 @@ export class GameApp {
       return;
     }
     this.sightPocketIndex = (this.sightPocketIndex + 1) % this.world.spec.pockets.length;
+    if (this.engine.getHudState(this.world.balls).needsPocketCall) {
+      this.manualPocketCall = this.sightPocketIndex;
+    }
     this.applySightFocusToCamera(true);
   }
 
@@ -1422,8 +1433,16 @@ export class GameApp {
     placeCueBall(this.world.balls, this.cuePlacementX, this.cuePlacementZ, this.world.spec);
     this.lounge.setBallInHandIndicator(false, 0, 0, true);
     this.phase = 'AIMING';
-    this.autoAimAtNearestLegalTarget();
+    if (this.isBreakShotFlag) {
+      this.controller.state.yaw = Math.atan2(
+        0 - this.cuePlacementZ,
+        this.world.spec.footSpotX - this.cuePlacementX
+      );
+    } else {
+      this.autoAimAtNearestLegalTarget();
+    }
     this.cameraRig.setMode('aim', this.world.spec, this.world.getCueBall(), this.controller.state.yaw);
+    this.syncHudNow();
   }
 
   private autoAimAtNearestLegalTarget(): void {
@@ -1502,10 +1521,11 @@ export class GameApp {
       cueType: activeCueForShot,
       cueModelId: activeModelForShot,
       safeTipRadius: safeTipR,
-      enforceDoubleHit: isHumanShot ? this.settings.enforceDoubleHit : false,
+      enforceDoubleHit: this.settings.enforceDoubleHit,
     };
-    // Capture deterministic replay & practice undo snapshot BEFORE mutating physics world
+    // Capture deterministic replay, Snooker Foul & Miss, and practice undo snapshot BEFORE mutating physics world
     const initialBallsSnapshot = this.world.balls.map((b) => ({ ...b }));
+    this.engine.capturePreShotState?.(initialBallsSnapshot);
     if (isHumanShot && this.sessionKind !== 'match') {
       this.practiceManager.pushSnapshot({
         balls: initialBallsSnapshot,

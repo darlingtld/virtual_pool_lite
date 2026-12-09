@@ -229,6 +229,8 @@ export interface ShotEvents {
   pottedBalls: Array<{ ballId: number; pocketIndex: number; time: number }>;
   cushionContactsAfterContact: Set<number>;
   allCushionContacts: Set<number>;
+  /** Distinct object ball IDs whose center crossed behind headStringX during the shot (WPA 3-Point Break) */
+  headStringCrossings?: Set<number>;
   cueBallScratched: boolean;
   jumpedOffTable: number[];
   doubleHit?: boolean;
