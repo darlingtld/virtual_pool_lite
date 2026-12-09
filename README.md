@@ -1,6 +1,6 @@
 # LeaffishPool (Virtual Pool Lite)
 
-原生 macOS (Apple Silicon) 与浏览器双端 3D 仿真台球游戏。物理内核以 240Hz 6-DOF 刚体与旋转碰撞建模，画面采用 Three.js WebGL2 五大纯程序化 3D 球室与八款工艺球杆渲染，并通过 Swift 6 `AppKit + WKWebView` 壳层捕获原生鼠标增量，提供贴近 Virtual Pool 4 的第一人称推拉出杆与亚毫米级瞄准体验。
+原生 macOS (Apple Silicon)、Windows 10/11 (x64) 与浏览器多端 3D 仿真台球游戏。物理内核以 240Hz 6-DOF 刚体与旋转碰撞建模，画面采用 Three.js WebGL2 五大纯程序化 3D 球室与八款工艺球杆渲染，分别通过 Swift 6 `AppKit + WKWebView`（macOS）与 Tauri v2 `Edge WebView2`（Windows）原生壳层捕获原始鼠标增量，提供贴近 Virtual Pool 4 的第一人称推拉出杆与亚毫米级瞄准体验。
 
 ## 游戏实机截图
 
@@ -19,22 +19,33 @@
 ### 现代日式原木静室 — 9 关专题训练与 3D 停球走位区
 ![Modern Timber Studio Positional Drill](docs/screenshots/05-timber-studio-drill.png)
 
-## 下载与安装 (macOS Apple Silicon)
+## 下载与安装 (macOS / Windows)
 
 直接前往 [GitHub Releases (`v1.2.3`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.3) 下载安装包：
 
+### macOS (Apple Silicon)
 - **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.3-macos-arm64.dmg`
   双击打开后，将 `LeaffishPool.app` 拖入右侧 `Applications` 文件夹即可。
 - **ZIP 便携压缩包**：`LeaffishPool-v1.2.3-macos-arm64.zip`
   解压后即可直接运行 `LeaffishPool.app`。
 
-> **首次打开提示**：当前安装包采用本地 ad-hoc 签名，未经过 Apple 公证。如 macOS 提示"无法验证开发者"或"已损坏"，在终端运行一次以下命令移除下载隔离属性即可正常启动：
+> **macOS 首次打开提示**：当前安装包采用本地 ad-hoc 签名，未经过 Apple 公证。如 macOS 提示"无法验证开发者"或"已损坏"，在终端运行一次以下命令移除下载隔离属性即可正常启动：
 >
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/LeaffishPool.app
 > ```
 
 系统要求：macOS 15+ (arm64 / Apple Silicon)。
+
+### Windows 10 / 11 (x64)
+- **NSIS 安装包（推荐）**：`LeaffishPool-v1.2.3-windows-x64-setup.exe`
+  自动创建开始菜单与桌面快捷方式，若系统缺少 WebView2 Runtime 会自动引导安装。
+- **单文件便携版**：`LeaffishPool-v1.2.3-windows-x64-portable.exe`
+  静态链接 MSVC CRT 与 `WebView2LoaderStatic`，免安装、无额外 DLL，双击即玩。
+
+> **Windows 首次打开提示**：CI 构建的可执行文件未附带商业代码签名证书。如 Windows Defender SmartScreen 弹出"Windows 已保护你的电脑"，点击 **更多信息 → 仍要运行** 即可启动；游戏内按 `F11` 或 `Alt+Enter` 切换全屏。
+
+系统要求：Windows 10 (1803+) / Windows 11 (x64)，内置 Microsoft Edge WebView2 Runtime。
 
 ## 核心特性
 
@@ -87,6 +98,7 @@
 | `F` / `K` | 切换三杆装备 / 擦巧粉恢复 100% |
 | `L` / `U` | 练习模式俯视摆球编辑器 / 10 步撤回重打 |
 | `T` / `M` / `Y` / `H` / `Esc` | 切换辅助线 / 切换出杆方式 / 计时器 `+30s` 延时 / 规则速查 / 菜单或返回大厅 |
+| `F11` / `Alt+Enter` | Windows 原生客户端切换全屏（macOS 使用 `Cmd+F`） |
 
 ## 本地开发与源码打包
 
@@ -99,15 +111,21 @@ bun install
 # 启动浏览器开发服
 bun run dev
 
-# 运行全套单元测试 (59 项物理/规则/AI/瞄准/练习/赛制/大厅/球室球杆测试) 与类型检查
+# 运行全套单元测试与类型检查
 bun run test
 bun run typecheck
+
+# 生成跨平台 1024×1024 应用图标 PNG
+bun run icon:gen build/icon-1024.png
 
 # 构建并签名原生 macOS App (输出到 build/LeaffishPool.app)
 ./scripts/build-mac-app.sh 1.2.3
 
 # 打包可分发的 macOS DMG 与 ZIP 安装包 (输出到 build/)
 ./scripts/package-dmg.sh 1.2.3
+
+# Windows (.exe) 构建由 GitHub Actions (.github/workflows/build-windows.yml) 在 windows-latest 上自动完成：
+# 推送 v* 标签自动构建并上传至 GitHub Releases，也可在 Actions 页面手动触发 workflow_dispatch。
 ```
 
 ## 目录结构
@@ -124,6 +142,8 @@ src/
   input/     # 原生鼠标增量桥接、VP4 推拉算法、亚毫米瞄准曲线与全键盘映射
   ui/        # 模式大厅、3D 球杆房、HUD、4 标签菜单、球型管理与赛后统计卡片
 macos/       # Swift 6 AppKit + WKWebView 原生壳层与指针捕获桥接
+src-tauri/   # Tauri v2 Windows WebView2 原生壳层、静态 CRT 配置与 NSIS 打包配置
+.github/     # GitHub Actions Windows x64 (.exe) 自动构建与发布工作流
 scripts/     # build-mac-app.sh 与 package-dmg.sh 打包脚本
 docs/        # 架构研究、路线图文档与游戏实机截图 (docs/screenshots/)
 tests/       # Vitest 单元测试套件 (8 个测试文件，59 项用例)

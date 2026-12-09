@@ -4,11 +4,16 @@ interface NativeBridgeHost {
   postMessage(message: { type: 'lockPointer' | 'unlockPointer' }): void;
 }
 
+interface TauriInternalsBridge {
+  invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown>;
+}
+
 declare global {
   interface Window {
     __vpNativeMouseDelta?: (dx: number, dy: number, buttons: number) => void;
     __vpNativePointerUnlocked?: () => void;
     __vpNativeZoomDelta?: (delta: number) => void;
+    __TAURI_INTERNALS__?: TauriInternalsBridge;
     webkit?: {
       messageHandlers?: {
         vpHost?: NativeBridgeHost;
@@ -212,7 +217,15 @@ export class CueController {
   }
 
   public isNativeMacHost(): boolean {
-    return Boolean(window.webkit?.messageHandlers?.vpHost);
+    return typeof window !== 'undefined' && Boolean(window.webkit?.messageHandlers?.vpHost);
+  }
+
+  public isTauriHost(): boolean {
+    return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
+  }
+
+  public isNativeDesktopHost(): boolean {
+    return this.isNativeMacHost() || this.isTauriHost();
   }
 
   public requestLock(): void {
@@ -221,10 +234,26 @@ export class CueController {
       window.webkit?.messageHandlers?.vpHost?.postMessage({ type: 'lockPointer' });
       this.state.pointerLocked = true;
     } else if (document.pointerLockElement !== this.canvas && this.canvas.requestPointerLock) {
+      const requestPointerLock = this.canvas.requestPointerLock.bind(this.canvas) as (
+        options?: { unadjustedMovement?: boolean }
+      ) => Promise<void> | void;
+      const fallbackLock = () => {
+        try {
+          const fallback = requestPointerLock();
+          if (fallback && typeof fallback.catch === 'function') {
+            void fallback.catch(() => {});
+          }
+        } catch {
+          // Fallback drag mode stays active if browser denies pointer lock
+        }
+      };
       try {
-        void this.canvas.requestPointerLock();
+        const result = requestPointerLock({ unadjustedMovement: true });
+        if (result && typeof result.catch === 'function') {
+          void result.catch(fallbackLock);
+        }
       } catch {
-        // Fallback drag mode stays active if browser denies pointer lock
+        fallbackLock();
       }
     }
   }
@@ -594,7 +623,7 @@ export class CueController {
       if (e.button === 0) {
         this.cb.onCanvasClick(ndcX, ndcY);
         // First click when unlocked acquires pointer lock cleanly for aiming without triggering an accidental shot
-        if (!this.state.pointerLocked && this.isNativeMacHost()) {
+        if (!this.state.pointerLocked && this.isNativeDesktopHost()) {
           this.requestLock();
           return;
         }
@@ -728,6 +757,29 @@ export class CueController {
       Tab: true,
     };
     window.addEventListener('keydown', (e) => {
+      if (this.isTauriHost()) {
+        if (e.code === 'F11' || (e.code === 'Enter' && e.altKey)) {
+          e.preventDefault();
+          if (!e.repeat) {
+            void window.__TAURI_INTERNALS__?.invoke('toggle_fullscreen')?.catch(() => {});
+          }
+          return;
+        }
+        const isBrowserShortcut =
+          e.code === 'F3' ||
+          e.code === 'F5' ||
+          e.code === 'F7' ||
+          ((e.ctrlKey || e.metaKey) &&
+            (e.code === 'KeyR' ||
+              e.code === 'KeyP' ||
+              e.code === 'KeyF' ||
+              e.code === 'KeyG' ||
+              e.code === 'KeyU'));
+        if (isBrowserShortcut) {
+          e.preventDefault();
+          return;
+        }
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
         if (e.code === 'Escape') {

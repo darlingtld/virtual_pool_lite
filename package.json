@@ -9,7 +9,8 @@
     "preview": "vite preview --port 4173 --strictPort",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build:mac": "./scripts/build-mac-app.sh"
+    "build:mac": "./scripts/build-mac-app.sh",
+    "icon:gen": "bun scripts/generate-app-icon.ts"
   },
   "dependencies": {
     "three": "^0.174.0"

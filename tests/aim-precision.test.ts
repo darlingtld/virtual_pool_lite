@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { computeAimKeyYawRate, computeAimMouseDeltaRad } from '../src/input/CueController';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CueController,
+  computeAimKeyYawRate,
+  computeAimMouseDeltaRad,
+  type CueControllerCallbacks,
+} from '../src/input/CueController';
 
 describe('Aiming Precision Curves (Mouse & Keyboard)', () => {
   it('delivers sub-millimeter precision on slow mouse nudges while ramping smoothly on fast sweeps', () => {
@@ -34,5 +39,149 @@ describe('Aiming Precision Curves (Mouse & Keyboard)', () => {
     // Shift sniper precision: < 0.0005 rad per 100ms (~1mm at 2m)
     const fineRate = computeAimKeyYawRate(1.0, 1.0, 'fine');
     expect(fineRate * 0.1).toBeLessThan(0.0005);
+  });
+});
+
+function createMockCallbacks(overrides: Partial<CueControllerCallbacks> = {}): CueControllerCallbacks {
+  const noop = () => {};
+  return {
+    canInteract: () => true,
+    canLookAround: () => true,
+    canZoom: () => true,
+    isBallInHand: () => false,
+    isLayoutEditing: () => false,
+    isAimCameraActive: () => true,
+    isReplaying: () => false,
+    getStrokeMode: () => 'charge_bar',
+    getStrokeStraightnessMode: () => 'off',
+    getSensitivity: () => 1.0,
+    onUnlockAudio: noop,
+    onAimPitchDelta: noop,
+    onWalkOrbitDelta: noop,
+    onFreeLookDelta: noop,
+    onZoomDelta: noop,
+    onCameraShortcut: noop,
+    onSightingDown: noop,
+    onSightingUp: noop,
+    onSightingCyclePocket: noop,
+    onSightingCycleBall: noop,
+    onToggleReplay: noop,
+    onReplayPauseToggle: noop,
+    onReplayRateStep: noop,
+    onReplayCameraSelect: noop,
+    onCycleCueKit: noop,
+    onChalkCue: noop,
+    onToggleAimAssist: noop,
+    onToggleStrokeMode: noop,
+    onUseShotClockExtension: noop,
+    onToggleMenu: noop,
+    onToggleRulesHelp: noop,
+    onNominateSnookerColor: noop,
+    onStrike: noop,
+    onBallInHandMove: noop,
+    onBallInHandConfirm: noop,
+    onLayoutMouseDown: noop,
+    onLayoutMouseMove: noop,
+    onLayoutMouseUp: noop,
+    onToggleLayoutEdit: noop,
+    onUndoShot: noop,
+    onCanvasClick: noop,
+    ...overrides,
+  };
+}
+
+describe('Tauri Windows Desktop Host Input Parity', () => {
+  const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+
+  function mountTauriDom(requestPointerLockImpl: (options?: { unadjustedMovement?: boolean }) => Promise<void> | void) {
+    const winTarget = new EventTarget();
+    const docTarget = new EventTarget();
+    const canvasTarget = new EventTarget();
+    const invoke = vi.fn(async () => true);
+
+    const mockWindow = Object.assign(winTarget, {
+      __TAURI_INTERNALS__: { invoke },
+    }) as unknown as Window & typeof globalThis;
+
+    const mockDocument = Object.assign(docTarget, {
+      pointerLockElement: null as Element | null,
+      exitPointerLock: vi.fn(),
+    }) as unknown as Document;
+
+    const requestPointerLock = vi.fn(requestPointerLockImpl);
+    const mockCanvas = Object.assign(canvasTarget, {
+      requestPointerLock,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600 }),
+    }) as unknown as HTMLCanvasElement;
+
+    Object.defineProperty(globalThis, 'window', { value: mockWindow, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'document', { value: mockDocument, configurable: true, writable: true });
+
+    return { mockWindow, mockDocument, mockCanvas, requestPointerLock, invoke };
+  }
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'document', { value: originalDocument, configurable: true, writable: true });
+  });
+
+  it('acquires raw unadjustedMovement pointer lock on first unlocked click without starting a charge shot', () => {
+    const { mockCanvas, requestPointerLock } = mountTauriDom(() => Promise.resolve());
+    const controller = new CueController(mockCanvas, createMockCallbacks());
+
+    expect(controller.isTauriHost()).toBe(true);
+    expect(controller.isNativeDesktopHost()).toBe(true);
+
+    const mousedown = Object.assign(new Event('mousedown'), { button: 0, clientX: 500, clientY: 300 });
+    mockCanvas.dispatchEvent(mousedown);
+
+    expect(requestPointerLock).toHaveBeenCalledTimes(1);
+    expect(requestPointerLock).toHaveBeenCalledWith({ unadjustedMovement: true });
+    expect(controller.state.isCharging).toBe(false);
+    expect(controller.state.isStroking).toBe(false);
+  });
+
+  it('falls back to standard requestPointerLock when unadjustedMovement rejects', async () => {
+    let callCount = 0;
+    const { mockCanvas, requestPointerLock } = mountTauriDom((options) => {
+      callCount += 1;
+      if (options?.unadjustedMovement) {
+        return Promise.reject(new Error('NotSupportedError'));
+      }
+      return Promise.resolve();
+    });
+    const controller = new CueController(mockCanvas, createMockCallbacks());
+
+    controller.requestLock();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(callCount).toBe(2);
+    expect(requestPointerLock).toHaveBeenNthCalledWith(1, { unadjustedMovement: true });
+    expect(requestPointerLock).toHaveBeenNthCalledWith(2);
+  });
+
+  it('toggles fullscreen on F11 / Alt+Enter and suppresses F5 / Ctrl+R browser reload in Tauri host', () => {
+    const { mockWindow, mockCanvas, invoke } = mountTauriDom(() => Promise.resolve());
+    new CueController(mockCanvas, createMockCallbacks());
+
+    const f11 = Object.assign(new Event('keydown', { cancelable: true }), { code: 'F11', altKey: false, ctrlKey: false, metaKey: false, repeat: false });
+    mockWindow.dispatchEvent(f11);
+    expect(f11.defaultPrevented).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('toggle_fullscreen');
+
+    const altEnter = Object.assign(new Event('keydown', { cancelable: true }), { code: 'Enter', altKey: true, ctrlKey: false, metaKey: false, repeat: false });
+    mockWindow.dispatchEvent(altEnter);
+    expect(altEnter.defaultPrevented).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    const f5 = Object.assign(new Event('keydown', { cancelable: true }), { code: 'F5', altKey: false, ctrlKey: false, metaKey: false, repeat: false });
+    mockWindow.dispatchEvent(f5);
+    expect(f5.defaultPrevented).toBe(true);
+
+    const ctrlR = Object.assign(new Event('keydown', { cancelable: true }), { code: 'KeyR', altKey: false, ctrlKey: true, metaKey: false, repeat: false });
+    mockWindow.dispatchEvent(ctrlR);
+    expect(ctrlR.defaultPrevented).toBe(true);
   });
 });

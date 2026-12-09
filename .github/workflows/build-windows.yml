@@ -1,0 +1,131 @@
+name: Build Windows Release (.exe)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional release version override (defaults to package.json version)
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run typecheck and unit tests
+        run: |
+          bun run typecheck
+          bun run test
+
+      - name: Resolve application version
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $inputVer = "${{ github.event.inputs.version }}"
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $ver = $tag.TrimStart("v")
+          } elseif (-not [string]::IsNullOrWhiteSpace($inputVer)) {
+            $ver = $inputVer.Trim().TrimStart("v")
+          } else {
+            $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          }
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved Windows build version: $ver"
+
+      - name: Generate Windows icon set
+        run: |
+          bun run icon:gen build/icon-1024.png
+          bunx @tauri-apps/cli@2 icon build/icon-1024.png -o src-tauri/icons
+
+      - name: Build Tauri v2 Windows binary and NSIS installer
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          @{ version = $env:APP_VERSION } | ConvertTo-Json -Compress | Set-Content build/tauri-version-override.json -Encoding utf8
+          bunx @tauri-apps/cli@2 build --bundles nsis --config build/tauri-version-override.json
+
+      - name: Verify zero external runtime DLL dependencies and stage executables
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) {
+            throw "dumpbin.exe not found via vswhere"
+          }
+          $portableSrc = "src-tauri/target/release/LeaffishPool.exe"
+          if (-not (Test-Path $portableSrc)) {
+            throw "Standalone executable not found at $portableSrc"
+          }
+          $deps = (& $dumpbin /dependents $portableSrc) -join "`n"
+          Write-Host $deps
+          if ($deps -match "WebView2Loader\.dll") {
+            throw "Unexpected external dependency: WebView2Loader.dll"
+          }
+          if ($deps -match "VCRUNTIME140") {
+            throw "Unexpected external dependency: VCRUNTIME140"
+          }
+
+          $outDir = "build/windows"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $setupMatches = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe")
+          if ($setupMatches.Count -ne 1) {
+            throw "Expected exactly 1 NSIS setup exe, found $($setupMatches.Count)"
+          }
+
+          $setupDst = Join-Path $outDir "LeaffishPool-v$($env:APP_VERSION)-windows-x64-setup.exe"
+          $portableDst = Join-Path $outDir "LeaffishPool-v$($env:APP_VERSION)-windows-x64-portable.exe"
+          Copy-Item $setupMatches[0].FullName $setupDst -Force
+          Copy-Item $portableSrc $portableDst -Force
+
+          foreach ($artifact in @($setupDst, $portableDst)) {
+            if ((Get-Item $artifact).Length -le 0) {
+              throw "Staged executable is empty: $artifact"
+            }
+          }
+
+          $hashes = @($setupDst, $portableDst) | ForEach-Object {
+            $h = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $(Split-Path $_ -Leaf)"
+          }
+          $hashPath = Join-Path $outDir "SHA256SUMS-windows-x64.txt"
+          $hashes | Set-Content $hashPath -Encoding utf8
+          Get-ChildItem $outDir | Format-Table Name, Length -AutoSize
+          Get-Content $hashPath
+
+      - name: Upload Windows .exe workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeaffishPool-windows-x64
+          path: build/windows/*
+          if-no-files-found: error
+
+      - name: Attach Windows .exe files to GitHub Release on v* tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/windows/*
