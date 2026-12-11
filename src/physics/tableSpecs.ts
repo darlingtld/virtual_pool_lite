@@ -37,14 +37,14 @@ function buildPockets(p: PocketGeometryParams): PocketSpec[] {
   const dCorner = (cornerMouth + 2 * jawRadius) / Math.SQRT2 - jawRadius;
 
   const makeCorner = (index: number, name: string, sx: -1 | 1, sz: -1 | 1): PocketSpec => {
-    // Midpoint between the two tangent corner jaw circle centers (mouth line origin)
-    const mouthX = sx * (halfL + (jawRadius - dCorner) * 0.5);
-    const mouthZ = sz * (halfW + (jawRadius - dCorner) * 0.5);
+    // True cushion-nose mouth line midpoint (BCA/WPA/WPBSA standard shelf datum)
+    const mouthX = sx * (halfL - dCorner * 0.5);
+    const mouthZ = sz * (halfW - dCorner * 0.5);
     const inX = sx * Math.SQRT1_2;
     const inZ = sz * Math.SQRT1_2;
     const dropDist = cornerShelfDepth + cornerDropRadius;
     const linerRadius = cornerDropRadius + 0.004;
-    const linerDist = cornerShelfDepth + linerRadius - 0.004;
+    const linerDist = dropDist;
     return {
       index,
       name,
@@ -142,16 +142,16 @@ const BASE_SPEC_PARAMS: Record<GameMode, BaseSpecParams> = {
     width: 1.27,
     ballDia: 0.05715,
     ballMass: 0.167,
-    cornerMouth: 0.086,
-    sideMouth: 0.09,
+    cornerMouth: 0.09,
+    sideMouth: 0.098,
     jawProfile: 'rounded',
-    jawRadius: 0.042,
+    jawRadius: 0.036,
     cornerShelfDepth: 0.036,
-    sideShelfDepth: 0.008,
-    cornerDropRadius: 0.046,
-    sideDropRadius: 0.048,
-    cornerBackDraftDeg: 13,
-    sideBackDraftDeg: 12,
+    sideShelfDepth: 0.002,
+    cornerDropRadius: 0.05,
+    sideDropRadius: 0.052,
+    cornerBackDraftDeg: 14,
+    sideBackDraftDeg: 13,
     muSlide: 0.2,
     muRoll: 0.011,
     napBias: 0,
@@ -159,8 +159,8 @@ const BASE_SPEC_PARAMS: Record<GameMode, BaseSpecParams> = {
     muBallBall: 0.055,
     eBall: 0.94,
     eCushion: 0.8,
-    eJaw: 0.86,
-    eLiner: 0.4,
+    eJaw: 0.64,
+    eLiner: 0.36,
     headStringX: -0.635,
     footSpotX: 0.635,
     dRadius: 0,
@@ -171,14 +171,14 @@ const BASE_SPEC_PARAMS: Record<GameMode, BaseSpecParams> = {
     width: 1.27,
     ballDia: 0.05715,
     ballMass: 0.167,
-    cornerMouth: 0.1143,
-    sideMouth: 0.127,
+    cornerMouth: 0.1175,
+    sideMouth: 0.13,
     jawProfile: 'beveled',
     jawRadius: 0.012,
-    cornerShelfDepth: 0.044,
-    sideShelfDepth: 0.007,
-    cornerDropRadius: 0.055,
-    sideDropRadius: 0.058,
+    cornerShelfDepth: 0.034,
+    sideShelfDepth: 0.003,
+    cornerDropRadius: 0.058,
+    sideDropRadius: 0.062,
     cornerBackDraftDeg: 14,
     sideBackDraftDeg: 13,
     muSlide: 0.19,
@@ -188,8 +188,8 @@ const BASE_SPEC_PARAMS: Record<GameMode, BaseSpecParams> = {
     muBallBall: 0.05,
     eBall: 0.95,
     eCushion: 0.84,
-    eJaw: 0.88,
-    eLiner: 0.42,
+    eJaw: 0.66,
+    eLiner: 0.38,
     headStringX: -0.635,
     footSpotX: 0.635,
     dRadius: 0,
@@ -200,16 +200,16 @@ const BASE_SPEC_PARAMS: Record<GameMode, BaseSpecParams> = {
     width: 1.778,
     ballDia: 0.0525,
     ballMass: 0.142,
-    cornerMouth: 0.086,
-    sideMouth: 0.088,
+    cornerMouth: 0.088,
+    sideMouth: 0.096,
     jawProfile: 'rounded',
-    jawRadius: 0.05,
-    cornerShelfDepth: 0.034,
-    sideShelfDepth: 0.006,
-    cornerDropRadius: 0.045,
-    sideDropRadius: 0.047,
-    cornerBackDraftDeg: 13,
-    sideBackDraftDeg: 12,
+    jawRadius: 0.042,
+    cornerShelfDepth: 0.036,
+    sideShelfDepth: 0.001,
+    cornerDropRadius: 0.048,
+    sideDropRadius: 0.05,
+    cornerBackDraftDeg: 14,
+    sideBackDraftDeg: 13,
     muSlide: 0.21,
     muRoll: 0.0125,
     napBias: 0.0012,
@@ -217,8 +217,8 @@ const BASE_SPEC_PARAMS: Record<GameMode, BaseSpecParams> = {
     muBallBall: 0.058,
     eBall: 0.93,
     eCushion: 0.78,
-    eJaw: 0.85,
-    eLiner: 0.38,
+    eJaw: 0.62,
+    eLiner: 0.35,
     headStringX: -1.0475,
     footSpotX: 0.89225,
     dRadius: 0.292,
@@ -267,36 +267,38 @@ export function resolveTableSpec(
 
   if (pocketSetting === 'club') {
     if (mode === 'nineBall') {
-      cornerMouth += 0.008;
+      cornerMouth += 0.0085;
       sideMouth += 0.008;
-      cornerShelfDepth -= 0.008;
+      cornerShelfDepth -= 0.006;
+      sideShelfDepth = Math.max(0, sideShelfDepth - 0.002);
       cornerDropRadius += 0.003;
       sideDropRadius += 0.003;
     } else {
-      cornerMouth += 0.003;
-      sideMouth += 0.003;
+      cornerMouth += 0.005;
+      sideMouth += 0.006;
       cornerShelfDepth -= 0.005;
-      cornerDropRadius += 0.0015;
-      sideDropRadius += 0.0015;
+      sideShelfDepth = Math.max(0, sideShelfDepth - 0.002);
+      cornerDropRadius += 0.002;
+      sideDropRadius += 0.002;
     }
-    eJaw = Math.max(0.75, base.eJaw - 0.04);
+    eJaw = Math.max(0.54, base.eJaw - 0.06);
   } else if (pocketSetting === 'pro_tight') {
     if (mode === 'nineBall') {
       cornerMouth = 0.102;
-      sideMouth = 0.116;
-      cornerShelfDepth += 0.008;
-      sideShelfDepth += 0.002;
+      sideMouth = 0.118;
+      cornerShelfDepth += 0.01;
+      sideShelfDepth += 0.003;
       cornerDropRadius -= 0.003;
       sideDropRadius -= 0.003;
     } else {
       cornerMouth -= 0.004;
-      sideMouth -= 0.004;
+      sideMouth -= 0.005;
       cornerShelfDepth += 0.006;
-      sideShelfDepth += 0.002;
+      sideShelfDepth += 0.003;
       cornerDropRadius -= 0.002;
       sideDropRadius -= 0.002;
     }
-    eJaw = Math.min(0.92, base.eJaw + 0.03);
+    eJaw = Math.min(0.78, base.eJaw + 0.08);
   }
 
   return {

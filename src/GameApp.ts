@@ -2203,7 +2203,9 @@ export class GameApp {
       const activePower =
         this.controller.state.isCharging || this.controller.state.isStroking
           ? Math.max(0.2, this.controller.state.chargeRatio)
-          : this.controller.state.powerLimit;
+          : this.settings.strokeMode === 'vp4_stroke'
+            ? Math.min(this.controller.state.powerLimit, DEFAULT_NORMAL_POWER)
+            : this.controller.state.powerLimit;
       const info = this.aimAssist.update(
         this.world,
         {

@@ -561,13 +561,13 @@ describe('Milestone 1: 3D Pocket Acceptance, Table Condition & Double-Hit', () =
     // Angled off-center line hitting the tight rounded jaw of Chinese 8-Ball corner pocket
     const testSpeed = (speed: number) => {
       const world = new PhysicsWorld(spec);
-      const angRad = (10 * Math.PI) / 180;
+      const angRad = (15 * Math.PI) / 180;
       const ux = brPocket.inX * Math.cos(angRad) + perpX * Math.sin(angRad);
       const uz = brPocket.inZ * Math.cos(angRad) + perpZ * Math.sin(angRad);
-      const targetX = brPocket.mouthX + perpX * 0.013;
-      const targetZ = brPocket.mouthZ + perpZ * 0.013;
-      const startX = targetX - ux * 0.25;
-      const startZ = targetZ - uz * 0.25;
+      const targetX = brPocket.mouthX + perpX * 0.024;
+      const targetZ = brPocket.mouthZ + perpZ * 0.024;
+      const startX = targetX - ux * 0.28;
+      const startZ = targetZ - uz * 0.28;
       const ball = createBallState({
         id: 0,
         number: 0,
@@ -727,5 +727,171 @@ describe('Milestone 2: Realism Presets, Stroke Straightness, Chalk Wear, Cue Kit
       expect(replay.balls[i].z).toBeCloseTo(live.balls[i].z, 9);
       expect(replay.balls[i].pocketed).toBe(live.balls[i].pocketed);
     }
+  });
+});
+
+describe('Pocket glitch regressions: jaw stability, dead-center pots, and 360 well containment', () => {
+  it('keeps high-speed multi-jaw corner rattles energy-bounded without spin velocity explosion', () => {
+    const spec = resolveTableSpec('chinese8', 'tournament');
+    const R = spec.ballRadius;
+    const p = spec.pockets[2]; // TR corner
+    const perpX = -p.inZ;
+    const perpZ = p.inX;
+    const angRad = (-38 * Math.PI) / 180;
+    const ux = p.inX * Math.cos(angRad) + perpX * Math.sin(angRad);
+    const uz = p.inZ * Math.cos(angRad) + perpZ * Math.sin(angRad);
+    const tx = p.mouthX + perpX * -0.022;
+    const tz = p.mouthZ + perpZ * -0.022;
+    const sx = tx - ux * 0.28;
+    const sz = tz - uz * 0.28;
+
+    const world = new PhysicsWorld(spec);
+    world.reset([
+      createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xffcc00, x: sx, z: sz, radius: R }),
+    ]);
+    world.applyCueStrike(1, {
+      yaw: Math.atan2(tz - sz, tx - sx),
+      elevationDeg: 2,
+      speed: 6.5,
+      tipX: 0,
+      tipY: 0,
+    });
+
+    let maxSpeedSeen = 0;
+    for (let step = 0; step < 3600; step++) {
+      world.step(FIXED_DT);
+      const b = world.balls[0];
+      const spd = Math.hypot(b.vx, b.vy, b.vz);
+      expect(Number.isFinite(spd)).toBe(true);
+      if (spd > maxSpeedSeen) maxSpeedSeen = spd;
+      if (step > 4 && world.isAtRest()) break;
+    }
+
+    expect(maxSpeedSeen).toBeLessThan(10);
+    expect(world.isAtRest()).toBe(true);
+  });
+
+  it('accepts dead-center corner and side pots cleanly across all modes and speeds without hopping or spitting out', () => {
+    for (const mode of ['chinese8', 'nineBall', 'snooker'] as const) {
+      const spec = resolveTableSpec(mode, 'tournament');
+      const R = spec.ballRadius;
+      for (const pocketIndex of [2, 1]) {
+        const p = spec.pockets[pocketIndex];
+        for (const speed of [1.0, 2.5, 3.5, 5.0, 6.5, 8.5]) {
+          const sx = p.mouthX - p.inX * 0.3;
+          const sz = p.mouthZ - p.inZ * 0.3;
+          const world = new PhysicsWorld(spec);
+          world.reset([
+            createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xf4c542, x: sx, z: sz, radius: R }),
+          ]);
+          world.applyCueStrike(1, {
+            yaw: Math.atan2(p.inZ, p.inX),
+            elevationDeg: 2,
+            speed,
+            tipX: 0,
+            tipY: 0,
+          });
+
+          let maxY = R;
+          for (let step = 0; step < 1600; step++) {
+            world.step(FIXED_DT);
+            const b = world.balls[0];
+            if (!b.pocketed) maxY = Math.max(maxY, b.y);
+            if (step > 4 && world.isAtRest()) break;
+          }
+
+          expect(world.balls[0].pocketed).toBe(true);
+          expect(maxY).toBeLessThanOrEqual(R + 0.0005);
+        }
+      }
+    }
+  });
+
+  it('contains falling balls inside the 360-degree tapered pocket well with zero underground jaw hits', () => {
+    const spec = resolveTableSpec('chinese8', 'tournament');
+    const R = spec.ballRadius;
+    const p = spec.pockets[1]; // TM side pocket
+    const perpX = -p.inZ;
+    const perpZ = p.inX;
+    const angRad = (-26 * Math.PI) / 180;
+    const ux = p.inX * Math.cos(angRad) + perpX * Math.sin(angRad);
+    const uz = p.inZ * Math.cos(angRad) + perpZ * Math.sin(angRad);
+    const tx = p.mouthX + perpX * 0.007;
+    const tz = p.mouthZ + perpZ * 0.007;
+    const sx = tx - ux * 0.28;
+    const sz = tz - uz * 0.28;
+
+    const world = new PhysicsWorld(spec);
+    world.reset([
+      createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xf4c542, x: sx, z: sz, radius: R }),
+    ]);
+    world.applyCueStrike(1, {
+      yaw: Math.atan2(tz - sz, tx - sx),
+      elevationDeg: 2,
+      speed: 2.8,
+      tipX: 0,
+      tipY: 0,
+    });
+
+    let deepJawHits = 0;
+    for (let step = 0; step < 600; step++) {
+      const imps = world.step(FIXED_DT);
+      const b = world.balls[0];
+      if (b.pocketed) break;
+      if (b.y < R * 0.72) {
+        if (imps.some((imp) => imp.type === 'jaw' || imp.type === 'cushion')) {
+          deepJawHits++;
+        }
+      }
+      if (b.y <= 0) {
+        const tDepth = Math.max(0, Math.min(1, -b.y / 0.156));
+        const wellR = p.dropRadius * (1.0 - 0.12 * tDepth);
+        const distFromDrop = Math.hypot(b.x - p.dropX, b.z - p.dropZ);
+        expect(distFromDrop + R).toBeLessThanOrEqual(wellR + 0.001);
+      }
+    }
+
+    expect(world.balls[0].pocketed).toBe(true);
+    expect(deepJawHits).toBe(0);
+  });
+
+  it('matches realistic VP4/tournament rail-cut acceptance width on 9-Ball and Chinese 8-Ball corner pockets', () => {
+    const measureCorner35Deg = (mode: 'chinese8' | 'nineBall', speed: number): number => {
+      const spec = resolveTableSpec(mode, 'tournament');
+      const R = spec.ballRadius;
+      const p = spec.pockets[2];
+      const perpX = -p.inZ;
+      const perpZ = p.inX;
+      const angRad = (35 * Math.PI) / 180;
+      const ux = p.inX * Math.cos(angRad) + perpX * Math.sin(angRad);
+      const uz = p.inZ * Math.cos(angRad) + perpZ * Math.sin(angRad);
+      let potted = 0;
+      for (let latMm = -54; latMm <= 54; latMm += 2) {
+        const tx = p.mouthX + perpX * (latMm / 1000);
+        const tz = p.mouthZ + perpZ * (latMm / 1000);
+        const sx = tx - ux * 0.4;
+        const sz = tz - uz * 0.4;
+        if (Math.abs(sx) > spec.halfL - R - 0.005 || Math.abs(sz) > spec.halfW - R - 0.005) continue;
+        const world = new PhysicsWorld(spec);
+        world.reset([
+          createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xf4c542, x: sx, z: sz, radius: R }),
+        ]);
+        world.applyCueStrike(1, { yaw: Math.atan2(tz - sz, tx - sx), elevationDeg: 2, speed, tipX: 0, tipY: 0 });
+        world.simulateUntilRest(1500, FIXED_DT);
+        if (world.balls[0].pocketed) potted++;
+      }
+      return potted * 2;
+    };
+
+    // Slow touch shots accept wider down the rail than hard shots; firm 9-Ball rail cuts stay generous
+    const c8Slow = measureCorner35Deg('chinese8', 1.2);
+    const c8Fast = measureCorner35Deg('chinese8', 3.6);
+    expect(c8Slow).toBeGreaterThanOrEqual(56);
+    expect(c8Slow).toBeGreaterThanOrEqual(c8Fast);
+
+    const nineMed = measureCorner35Deg('nineBall', 2.2);
+    const nineFast = measureCorner35Deg('nineBall', 3.6);
+    expect(nineMed).toBeGreaterThanOrEqual(76);
+    expect(nineFast).toBeGreaterThanOrEqual(70);
   });
 });

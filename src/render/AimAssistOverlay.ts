@@ -174,11 +174,24 @@ export class AimAssistOverlay {
               targetRailBounces++;
             }
           }
-          if (tb.pocketed && predictedPocket === null && tb.pocketIndex >= 0) {
-            predictedPocket = tb.pocketIndex;
-            const p = world.spec.pockets[tb.pocketIndex];
-            targetPts.push(new THREE.Vector3(p.dropX, lineY, p.dropZ));
-          } else if (tb.active && !tb.pocketed) {
+          if (predictedPocket === null && (tb.pocketed || tb.y < R * 0.72)) {
+            let pIdx = tb.pocketIndex;
+            if (pIdx < 0) {
+              let bestDSq = Infinity;
+              for (const pk of world.spec.pockets) {
+                const dSq = (tb.x - pk.dropX) * (tb.x - pk.dropX) + (tb.z - pk.dropZ) * (tb.z - pk.dropZ);
+                if (dSq < bestDSq) {
+                  bestDSq = dSq;
+                  pIdx = pk.index;
+                }
+              }
+            }
+            if (pIdx >= 0) {
+              predictedPocket = pIdx;
+              const p = world.spec.pockets[pIdx];
+              targetPts.push(new THREE.Vector3(p.dropX, lineY, p.dropZ));
+            }
+          } else if (predictedPocket === null && tb.active && !tb.pocketed) {
             const maxTargetSteps = level === 'full' ? 115 : 22;
             if (targetSteps < maxTargetSteps && targetRailBounces <= (level === 'full' ? 1 : 0)) {
               if (step % 2 === 0) {

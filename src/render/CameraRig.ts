@@ -3,7 +3,7 @@ import type { BallState, CameraMode, TableSpec } from '../types/game';
 
 export class CameraRig {
   public mode: CameraMode = 'aim';
-  public aimPitchDeg = 16; // 6..65 deg
+  public aimPitchDeg = 11; // 1.5..65 deg (drops all the way to chin-on-cue sighting)
   public aimDistance = 1.08;
 
   public walkYaw = -Math.PI * 0.5;
@@ -108,13 +108,13 @@ export class CameraRig {
   }
 
   public adjustAimPitch(deltaDeg: number): void {
-    this.aimPitchDeg = Math.max(6, Math.min(65, this.aimPitchDeg + deltaDeg));
+    this.aimPitchDeg = Math.max(1.5, Math.min(65, this.aimPitchDeg + deltaDeg));
   }
 
   public adjustWalkOrbit(deltaYaw: number, deltaPitchDeg: number): void {
     if (this.mode === 'target_sight') {
       this.sightOrbitOffsetYaw += deltaYaw;
-      this.sightPitchDeg = Math.max(6, Math.min(62, this.sightPitchDeg + deltaPitchDeg));
+      this.sightPitchDeg = Math.max(2, Math.min(62, this.sightPitchDeg + deltaPitchDeg));
       return;
     }
     if (this.mode === 'replay_stance' || this.mode === 'replay_pocket' || this.mode === 'replay_overhead') {
@@ -178,13 +178,16 @@ export class CameraRig {
     const horiz = Math.cos(pitch) * dist;
     const vert = Math.sin(pitch) * dist;
 
+    // Smoothly drop eye offset as player gets down chin-on-cue (1.5 deg -> ~7.5cm above cloth)
+    const pitchFrac = Math.max(0, Math.min(1, (this.aimPitchDeg - 1.5) / 14.5));
+    const eyeOffset = 0.022 + 0.048 * pitchFrac;
     // Clamp comfortably inside 9.8m x 7.8m room walls
     const px = Math.max(-4.45, Math.min(4.45, cx - fx * horiz));
     const pz = Math.max(-3.45, Math.min(3.45, cz - fz * horiz));
-    const py = Math.max(0.14, Math.min(2.35, cy + vert + 0.08));
+    const py = Math.max(0.068, Math.min(2.35, cy + vert + eyeOffset));
 
     outPos.set(px, py, pz);
-    outTarget.set(cx + fx * 0.42, cy + 0.012, cz + fz * 0.42);
+    outTarget.set(cx + fx * 0.48, cy + 0.002 + 0.01 * pitchFrac, cz + fz * 0.48);
   }
 
   public update(
@@ -208,9 +211,10 @@ export class CameraRig {
       const vert = Math.sin(pitchRad) * this.sightDistance;
       const fx = Math.cos(yaw);
       const fz = Math.sin(yaw);
+      const sightFrac = Math.max(0, Math.min(1, (this.sightPitchDeg - 2) / 14));
       this.desiredPos.set(
         Math.max(-4.45, Math.min(4.45, this.sightBallPos.x - fx * horiz)),
-        Math.max(0.14, Math.min(2.2, 0.04 + vert + 0.06)),
+        Math.max(0.072, Math.min(2.2, 0.03 + vert + 0.022 + 0.038 * sightFrac)),
         Math.max(-3.45, Math.min(3.45, this.sightBallPos.z - fz * horiz))
       );
       this.desiredTarget.set(
@@ -278,7 +282,7 @@ export class CameraRig {
 
         const slide = (1.0 - this.followZoom) * 1.1;
         const px = Math.max(-4.45, Math.min(4.45, this.followAnchorPos.x + lookDirX * slide));
-        const py = Math.max(0.14, Math.min(2.45, this.followAnchorPos.y + lookDirY * slide));
+        const py = Math.max(0.068, Math.min(2.45, this.followAnchorPos.y + lookDirY * slide));
         const pz = Math.max(-3.45, Math.min(3.45, this.followAnchorPos.z + lookDirZ * slide));
         this.desiredPos.set(px, py, pz);
         this.desiredTarget.set(px + lookDirX * 1.5, py + lookDirY * 1.5, pz + lookDirZ * 1.5);
@@ -296,7 +300,7 @@ export class CameraRig {
         const dz = this.followAnchorPos.z - this.followBaseTarget.z;
         this.desiredPos.set(
           Math.max(-4.45, Math.min(4.45, this.followBaseTarget.x + dx * this.followZoom)),
-          Math.max(0.14, Math.min(2.45, this.followBaseTarget.y + dy * this.followZoom)),
+          Math.max(0.068, Math.min(2.45, this.followBaseTarget.y + dy * this.followZoom)),
           Math.max(-3.45, Math.min(3.45, this.followBaseTarget.z + dz * this.followZoom))
         );
         this.desiredTarget.set(gazeX, this.followBaseTarget.y, gazeZ);

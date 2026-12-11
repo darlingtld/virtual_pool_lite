@@ -536,7 +536,12 @@ export class HudOverlay {
 
     // Power / stroke meter & adjustable cap readout
     const limitPct = Math.round(Math.max(0.12, Math.min(1, cueState.powerLimit)) * 100);
-    const activeRatio = cueState.isCharging || cueState.isStroking ? cueState.chargeRatio : cueState.powerLimit;
+    const activeRatio =
+      cueState.isCharging || cueState.isStroking
+        ? cueState.chargeRatio
+        : settings.strokeMode === 'vp4_stroke'
+          ? Math.min(cueState.powerLimit, cueState.lastStrikePowerNorm)
+          : cueState.powerLimit;
     const pct = Math.round(Math.max(0, Math.min(1, activeRatio)) * 100);
     if (pct !== this.lastPowerPct) {
       this.lastPowerPct = pct;

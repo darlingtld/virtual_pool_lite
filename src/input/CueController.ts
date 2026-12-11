@@ -41,27 +41,68 @@ export function speedToPowerNorm(speed: number): number {
   return Math.pow(ratio, 1 / 1.85);
 }
 
-export const MAX_BACKSWING_METERS = 0.36;
+export const MAX_BACKSWING_METERS = 0.42;
+
+export interface StrokeSample {
+  t: number;
+  /** Un-clamped cue tip distance behind cue ball in meters (>0 = backswing, <=0 = crossed contact) */
+  pos: number;
+}
+
+/**
+ * Estimates true forward cue velocity (m/s) from forward-only motion samples.
+ * Immune to pauses at the top of the backswing, OS event coalescing spikes, and extreme follow-through clamps.
+ */
+export function estimateForwardStrokeVelocity(samples: readonly StrokeSample[]): number {
+  if (samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  const first = samples[0];
+
+  // Bound post-impact overshoot past 0 so a single large follow-through frame never inflates contact speed
+  const clampedLastPos = Math.max(-0.055, last.pos);
+  const totalDist = Math.max(0, first.pos - clampedLastPos);
+  const totalDtMs = Math.max(12, last.t - first.t);
+  const vWindow = totalDist / (totalDtMs / 1000);
+
+  let contactAnchor = first;
+  for (let i = samples.length - 2; i >= 0; i--) {
+    if (last.t - samples[i].t >= 20) {
+      contactAnchor = samples[i];
+      break;
+    }
+  }
+  const contactDist = Math.max(0, contactAnchor.pos - clampedLastPos);
+  const contactDtMs = Math.max(14, last.t - contactAnchor.t);
+  const vContact = contactDist / (contactDtMs / 1000);
+
+  return 0.6 * vWindow + 0.4 * vContact;
+}
 
 /**
  * Biomechanical VP4 push-pull stroke coupling both backswing distance (meters)
- * and measured forward contact velocity (m/s), with powerLimit acting strictly as a ceiling cap
- * so hand muscle memory stays 100% consistent regardless of cap setting.
+ * and measured forward contact velocity (m/s), with linear precision control up to 2.6 m/s,
+ * smooth soft-shoulder compression above 2.6 m/s, and a backswing-coupled biomechanical ceiling.
  */
 export function computeVP4StrokeSpeed(
   backswingMeters: number,
   forwardVelMps: number,
   powerLimit: number
 ): number {
-  if (backswingMeters < 0.012 || forwardVelMps < 0.08) {
+  if (backswingMeters < 0.012 || forwardVelMps < 0.24) {
     return 0;
   }
-  const velTerm = forwardVelMps * 2.15;
-  const distFactor = 0.35 + 0.65 * Math.pow(Math.min(1, backswingMeters / 0.28), 0.72);
+  const effVel =
+    forwardVelMps <= 2.6
+      ? forwardVelMps
+      : 2.6 + 2.8 * Math.log1p((forwardVelMps - 2.6) / 2.8);
+  const velTerm = effVel * 1.95;
+  const backNorm = Math.min(1, backswingMeters / 0.3);
+  const distFactor = 0.34 + 0.66 * Math.pow(backNorm, 0.72);
   const rawSpeed = velTerm * distFactor;
-  if (rawSpeed < 0.22) return 0;
+  if (rawSpeed < 0.28) return 0;
+  const backswingCeiling = 1.6 + 7.6 * Math.pow(Math.min(1, backswingMeters / 0.36), 0.78);
   const capSpeed = powerNormToSpeed(powerLimit);
-  return Math.min(capSpeed, Math.min(9.2, rawSpeed));
+  return Math.min(capSpeed, backswingCeiling, Math.min(9.2, rawSpeed));
 }
 
 export type AimSpeedModifier = 'normal' | 'fine' | 'fast';
@@ -114,6 +155,8 @@ export interface CueControlState {
   /** Adjustable target / maximum power level (0.12..1.0) */
   powerLimit: number;
   chargeRatio: number; // 0..1 when charging or stroking
+  /** Last delivered stroke power norm (0..1) so HUD reflects actual mouse-stroke force */
+  lastStrikePowerNorm: number;
   isStroking: boolean;
   isCharging: boolean;
   pointerLocked: boolean;
@@ -181,6 +224,7 @@ export class CueController {
     pullbackMeters: 0,
     powerLimit: DEFAULT_NORMAL_POWER,
     chargeRatio: 0,
+    lastStrikePowerNorm: DEFAULT_NORMAL_POWER,
     isStroking: false,
     isCharging: false,
     pointerLocked: false,
@@ -195,13 +239,14 @@ export class CueController {
   private lastPointerY = 0;
   private hasPointerPos = false;
   private aimKeyHoldSec = 0;
-  // VP4 push-pull stroke tracking (1:1 physical cue displacement + 65ms sliding velocity window)
+  // VP4 push-pull stroke tracking (1:1 physical cue displacement + isolated forward-delivery velocity window)
   private strokePosMeters = 0;
   private swingPeakBackMeters = 0;
   private strokeWasMovingForward = false;
   private strokeForwardPx = 0;
   private strokeLateralPx = 0;
-  private strokeSamples: Array<{ t: number; pos: number }> = [];
+  private forwardSamples: StrokeSample[] = [];
+  private lastStrokeEventMs = 0;
   // Suppresses residual follow-through mouse movement from jerking the camera right after a strike
   private postStrikeLookLockUntilMs = 0;
   private strokeFollowThroughHeld = false;
@@ -309,12 +354,13 @@ export class CueController {
     this.strokePosMeters = 0;
     this.swingPeakBackMeters = 0;
     this.strokeWasMovingForward = false;
-    this.strokeSamples.length = 0;
+    this.forwardSamples.length = 0;
   }
   public triggerChargeShot(powerNorm?: number): void {
     const p = powerNorm ?? this.state.powerLimit;
     const speed = powerNormToSpeed(p);
     this.cancelStroke();
+    this.state.lastStrikePowerNorm = p;
     this.postStrikeLookLockUntilMs = performance.now() + 280;
     this.cb.onStrike(
       speed,
@@ -414,16 +460,18 @@ export class CueController {
       return;
     }
 
-    // 4. VP4 Push-Pull Stroke active — true 1:1 cue displacement + sliding-window forward velocity!
+    // 4. VP4 Push-Pull Stroke active: responsive 1:1 cue pullback + pause-immune forward-only velocity
     if (this.state.isStroking && this.cb.getStrokeMode() === 'vp4_stroke') {
       const prevPos = this.strokePosMeters;
-      // Map mouse/trackpad vertical displacement directly to physical cue pullback meters (~87px = 10cm)
-      const metersPerPx = 0.00115 * (0.78 + sens * 0.22);
+      // Responsive vertical mapping (~45px = 10cm, ~190px = full 42cm backswing) for both mouse & trackpad
+      const metersPerPx = 0.0022 * (0.72 + sens * 0.28);
+      const strokeVelScale = 0.78;
       const deltaMeters = dy * metersPerPx;
-      this.strokePosMeters = Math.max(-0.025, Math.min(MAX_BACKSWING_METERS, this.strokePosMeters + deltaMeters));
+      const rawNextPos = prevPos + deltaMeters;
+      this.strokePosMeters = Math.max(-0.025, Math.min(MAX_BACKSWING_METERS, rawNextPos));
 
-      // Support natural practice feathering: starting a fresh pullback resets THIS swing's backswing & forward straightness accumulators
-      if (deltaMeters > 0.0004) {
+      // Support natural practice feathering: pulling back resets forward delivery & straightness trackers
+      if (deltaMeters > 0.0003) {
         if (this.strokeWasMovingForward) {
           this.swingPeakBackMeters = this.strokePosMeters;
           this.strokeWasMovingForward = false;
@@ -432,43 +480,52 @@ export class CueController {
         }
         this.strokeForwardPx = 0;
         this.strokeLateralPx = 0;
-      } else if (deltaMeters < -0.0004) {
-        this.strokeWasMovingForward = true;
-        // Accumulate lateral vs forward drift STRICTLY during final forward delivery!
-        this.strokeForwardPx += Math.max(0, -dy);
-        this.strokeLateralPx += dx;
-      }
-
-      // Maintain 65ms sliding sample history for noise-free velocity integration across OS event jitter
-      this.strokeSamples.push({ t: now, pos: this.strokePosMeters });
-      const cutoff = now - 68;
-      while (this.strokeSamples.length > 2 && this.strokeSamples[0].t < cutoff) {
-        this.strokeSamples.shift();
-      }
-
-      this.state.pullbackMeters = Math.max(0, this.strokePosMeters);
-      // Live power meter smoothly shows current backswing readiness
-      const backNorm = Math.min(1, this.strokePosMeters / MAX_BACKSWING_METERS);
-      this.state.chargeRatio = Math.min(this.state.powerLimit, backNorm);
-
-      // Contact trigger when cue tip crosses zero forward into the cue ball
-      if (prevPos > 0 && this.strokePosMeters <= 0) {
-        // Measure true forward velocity over both ~50ms main stroke window and ~16ms final snap window
-        let velMain = 0;
-        let velSnap = 0;
-        const oldest = this.strokeSamples[0];
-        if (oldest && now - oldest.t >= 6) {
-          velMain = Math.max(0, (oldest.pos - this.strokePosMeters) / ((now - oldest.t) / 1000));
-        }
-        for (let i = this.strokeSamples.length - 2; i >= 0; i--) {
-          const s = this.strokeSamples[i];
-          const dtMs = now - s.t;
-          if (dtMs >= 16) {
-            velSnap = Math.max(0, (s.pos - this.strokePosMeters) / (dtMs / 1000));
-            break;
+        this.forwardSamples.length = 0;
+      } else if (deltaMeters < -0.0003) {
+        if (!this.strokeWasMovingForward) {
+          // Ignore tiny 1-2px upward hand jitter during backswing unless crossing zero or moving >4mm forward
+          if (rawNextPos <= 0 || this.swingPeakBackMeters - rawNextPos >= 0.004) {
+            this.strokeWasMovingForward = true;
+            // Exclude any pause at the top of the backswing from forward stroke duration
+            const gapMs = now - this.lastStrokeEventMs;
+            const t0 = gapMs > 0 && gapMs <= 24 ? this.lastStrokeEventMs : now - 14;
+            this.forwardSamples = [{ t: t0, pos: prevPos }];
           }
         }
-        const forwardVelMps = Math.max(velMain, velSnap * 0.92);
+        if (this.strokeWasMovingForward) {
+          this.forwardSamples.push({ t: now, pos: rawNextPos });
+          const cutoff = now - 80;
+          while (this.forwardSamples.length > 2 && this.forwardSamples[0].t < cutoff) {
+            this.forwardSamples.shift();
+          }
+          // Accumulate lateral vs forward drift strictly during final forward delivery
+          this.strokeForwardPx += Math.max(0, -dy);
+          this.strokeLateralPx += dx;
+        }
+      }
+      this.lastStrokeEventMs = now;
+
+      this.state.pullbackMeters = Math.max(0, this.strokePosMeters);
+      if (this.strokeWasMovingForward && this.forwardSamples.length >= 2) {
+        const liveVel = estimateForwardStrokeVelocity(this.forwardSamples) * strokeVelScale;
+        const liveSpeed = computeVP4StrokeSpeed(this.swingPeakBackMeters, liveVel, this.state.powerLimit);
+        this.state.chargeRatio =
+          liveSpeed > 0 ? Math.min(this.state.powerLimit, speedToPowerNorm(liveSpeed)) : 0;
+      } else {
+        // During backswing, display expected power for a natural rhythmic forward push from this pullback
+        const expectedVel = 0.4 + this.state.pullbackMeters * 6.8;
+        const expectedSpeed = computeVP4StrokeSpeed(
+          this.state.pullbackMeters,
+          expectedVel,
+          this.state.powerLimit
+        );
+        this.state.chargeRatio =
+          expectedSpeed > 0 ? Math.min(this.state.powerLimit, speedToPowerNorm(expectedSpeed)) : 0;
+      }
+
+      // Contact trigger when un-clamped cue tip crosses zero forward into the cue ball
+      if (prevPos > 0 && rawNextPos <= 0) {
+        const forwardVelMps = estimateForwardStrokeVelocity(this.forwardSamples) * strokeVelScale;
         const strikeSpeed = computeVP4StrokeSpeed(
           this.swingPeakBackMeters,
           forwardVelMps,
@@ -483,8 +540,9 @@ export class CueController {
           );
           const finalYaw = this.state.yaw + straightness.yawErrorRad;
           const finalTipX = Math.max(-0.84, Math.min(0.84, this.state.tipX + straightness.tipXError));
-          this.state.chargeRatio = speedToPowerNorm(strikeSpeed);
+          const deliveredNorm = speedToPowerNorm(strikeSpeed);
           this.cancelStroke();
+          this.state.lastStrikePowerNorm = deliveredNorm;
           this.postStrikeLookLockUntilMs = now + 280;
           this.strokeFollowThroughHeld = this.leftMouseDown || this.keys.has('KeyS');
           this.cb.onStrike(
@@ -502,7 +560,7 @@ export class CueController {
           this.strokeWasMovingForward = false;
           this.strokeForwardPx = 0;
           this.strokeLateralPx = 0;
-          this.strokeSamples.length = 0;
+          this.forwardSamples.length = 0;
           this.state.pullbackMeters = 0;
           this.state.chargeRatio = 0;
         }
@@ -535,7 +593,8 @@ export class CueController {
       this.strokeWasMovingForward = false;
       this.strokeForwardPx = 0;
       this.strokeLateralPx = 0;
-      this.strokeSamples = [{ t: performance.now(), pos: 0 }];
+      this.forwardSamples = [];
+      this.lastStrokeEventMs = performance.now();
     } else {
       this.state.isCharging = true;
       this.state.chargeRatio = 0.06;

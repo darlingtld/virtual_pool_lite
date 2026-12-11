@@ -3,6 +3,8 @@ import {
   CueController,
   computeAimKeyYawRate,
   computeAimMouseDeltaRad,
+  computeVP4StrokeSpeed,
+  estimateForwardStrokeVelocity,
   type CueControllerCallbacks,
 } from '../src/input/CueController';
 
@@ -39,6 +41,34 @@ describe('Aiming Precision Curves (Mouse & Keyboard)', () => {
     // Shift sniper precision: < 0.0005 rad per 100ms (~1mm at 2m)
     const fineRate = computeAimKeyYawRate(1.0, 1.0, 'fine');
     expect(fineRate * 0.1).toBeLessThan(0.0005);
+  });
+
+  it('estimates VP4 forward stroke velocity accurately regardless of top-of-backswing pause and caps short flicks', () => {
+    // Clean forward delivery across 80ms: 0.16m -> -0.02m => ~2.25 m/s
+    const steadyVel = estimateForwardStrokeVelocity([
+      { t: 500, pos: 0.16 },
+      { t: 520, pos: 0.12 },
+      { t: 540, pos: 0.08 },
+      { t: 560, pos: 0.03 },
+      { t: 580, pos: -0.02 },
+    ]);
+    expect(steadyVel).toBeGreaterThan(2.0);
+    expect(steadyVel).toBeLessThan(2.6);
+
+    // Single brisk frame after a long pause (t0 anchored 14ms before contact, rawNextPos = -0.09m clamped at -0.055m)
+    const flickVel = estimateForwardStrokeVelocity([
+      { t: 986, pos: 0.135 },
+      { t: 1000, pos: -0.09 },
+    ]);
+    expect(flickVel).toBeGreaterThan(8.0);
+
+    // Short backswing (0.12m) even on a fast flick cannot hit full 8.6 m/s break power
+    const shortFlickSpeed = computeVP4StrokeSpeed(0.12, flickVel, 1.0);
+    expect(shortFlickSpeed).toBeGreaterThan(4.0);
+    expect(shortFlickSpeed).toBeLessThan(6.0);
+
+    // Gentle slow return (< 0.24 m/s) cancels cleanly without firing an accidental tap
+    expect(computeVP4StrokeSpeed(0.15, 0.2, 1.0)).toBe(0);
   });
 });
 

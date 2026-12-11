@@ -21,12 +21,12 @@
 
 ## 下载与安装 (macOS / Windows)
 
-直接前往 [GitHub Releases (`v1.2.3`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.3) 下载安装包：
+直接前往 [GitHub Releases (`v1.2.4`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.4) 下载安装包：
 
 ### macOS (Apple Silicon)
-- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.3-macos-arm64.dmg`
+- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.4-macos-arm64.dmg`
   双击打开后，将 `LeaffishPool.app` 拖入右侧 `Applications` 文件夹即可。
-- **ZIP 便携压缩包**：`LeaffishPool-v1.2.3-macos-arm64.zip`
+- **ZIP 便携压缩包**：`LeaffishPool-v1.2.4-macos-arm64.zip`
   解压后即可直接运行 `LeaffishPool.app`。
 
 > **macOS 首次打开提示**：当前安装包采用本地 ad-hoc 签名，未经过 Apple 公证。如 macOS 提示"无法验证开发者"或"已损坏"，在终端运行一次以下命令移除下载隔离属性即可正常启动：
@@ -38,9 +38,9 @@
 系统要求：macOS 15+ (arm64 / Apple Silicon)。
 
 ### Windows 10 / 11 (x64)
-- **NSIS 安装包（推荐）**：`LeaffishPool-v1.2.3-windows-x64-setup.exe`
+- **NSIS 安装包（推荐）**：`LeaffishPool-v1.2.4-windows-x64-setup.exe`
   自动创建开始菜单与桌面快捷方式，若系统缺少 WebView2 Runtime 会自动引导安装。
-- **单文件便携版**：`LeaffishPool-v1.2.3-windows-x64-portable.exe`
+- **单文件便携版**：`LeaffishPool-v1.2.4-windows-x64-portable.exe`
   静态链接 MSVC CRT 与 `WebView2LoaderStatic`，免安装、无额外 DLL，双击即玩。
 
 > **Windows 首次打开提示**：CI 构建的可执行文件未附带商业代码签名证书。如 Windows Defender SmartScreen 弹出"Windows 已保护你的电脑"，点击 **更多信息 → 仍要运行** 即可启动；游戏内按 `F11` 或 `Alt+Enter` 切换全屏。
@@ -119,10 +119,10 @@ bun run typecheck
 bun run icon:gen build/icon-1024.png
 
 # 构建并签名原生 macOS App (输出到 build/LeaffishPool.app)
-./scripts/build-mac-app.sh 1.2.3
+./scripts/build-mac-app.sh 1.2.4
 
 # 打包可分发的 macOS DMG 与 ZIP 安装包 (输出到 build/)
-./scripts/package-dmg.sh 1.2.3
+./scripts/package-dmg.sh 1.2.4
 
 # Windows (.exe) 构建由 GitHub Actions (.github/workflows/build-windows.yml) 在 windows-latest 上自动完成：
 # 推送 v* 标签自动构建并上传至 GitHub Releases，也可在 Actions 页面手动触发 workflow_dispatch。

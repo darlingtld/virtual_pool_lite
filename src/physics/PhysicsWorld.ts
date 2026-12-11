@@ -44,7 +44,7 @@ export interface CloseBallState {
 const FROZEN_GAP_M = 0.0005; // 0.5 mm surface gap
 const DOUBLE_HIT_MAX_GAP_M = 0.015; // 15 mm (~half chalk width)
 const DOUBLE_HIT_EXEMPT_ANGLE_COS = Math.cos((42 * Math.PI) / 180);
-const POCKET_SETTLE_Y = -0.075; // -75 mm below slate surface
+export const POCKET_SETTLE_Y = -0.122; // -122 mm at bottom of recessed leather pocket well
 
 /**
  * Evaluates Frozen / Touching Ball proximity and deterministic Double-Hit risk
@@ -145,6 +145,7 @@ export class PhysicsWorld {
   private rngState = 1337;
   private touchingBallStartPos = new Map<number, { x: number; z: number }>();
   private pendingDoubleHitImpulse: { fx: number; fz: number; speed: number } | null = null;
+  private jawRattledBalls = new Set<number>();
 
   constructor(modeOrSpec: GameMode | TableSpec) {
     this.spec = typeof modeOrSpec === 'string' ? TABLE_SPECS[modeOrSpec] : modeOrSpec;
@@ -191,6 +192,7 @@ export class PhysicsWorld {
     this.simTime = 0;
     this.hasFirstContact = false;
     this.shotEvents = this.createEmptyShotEvents();
+    this.jawRattledBalls.clear();
   }
 
   public clone(): PhysicsWorld {
@@ -199,6 +201,7 @@ export class PhysicsWorld {
     copy.simTime = this.simTime;
     copy.hasFirstContact = this.hasFirstContact;
     copy.rngState = this.rngState;
+    copy.jawRattledBalls = new Set(this.jawRattledBalls);
     copy.shotEvents = {
       cueHit: this.shotEvents.cueHit,
       miscue: this.shotEvents.miscue,
@@ -238,6 +241,7 @@ export class PhysicsWorld {
     this.hasFirstContact = false;
     this.touchingBallStartPos.clear();
     this.pendingDoubleHitImpulse = null;
+    this.jawRattledBalls.clear();
     this.shotEvents = this.createEmptyShotEvents();
   }
 
@@ -474,34 +478,41 @@ export class PhysicsWorld {
 
       const lip = queryPocketLip(b.x, b.z, this.spec);
       const overLip = lip !== null && lip.overhang > 0;
-      const insideHole = lip !== null && lip.overhang >= R * 0.94;
-      const isFallingInPocket = b.y < R * 0.55 || (insideHole && b.y <= R + 0.008);
+      const insideHole = lip !== null && lip.overhang >= R * 0.92;
+      const isFallingInPocket = b.y < R * 0.72 || (insideHole && b.y <= R + 0.008);
 
       if (isFallingInPocket) {
         // Unsupported inside pocket opening: real 3D free fall into recessed leather basket
         b.vy -= GRAVITY * dt;
-        const drag = Math.max(0, 1 - 1.2 * dt);
+        const drag = Math.max(0, 1 - 2.2 * dt);
         b.vx *= drag;
         b.vz *= drag;
         b.x += b.vx * dt;
         b.y += b.vy * dt;
         b.z += b.vz * dt;
       } else if (overLip && lip !== null && b.y <= R + 0.008) {
-        // Crossing curved circular slate drop lip: one-sided ballistic support!
-        // Slow balls stay pressed against the curved lip and roll over smoothly (or stop in the ~4mm bevel hang zone);
-        // fast balls fly horizontally across the opening at rim height, strike hard jaws/liner, and can SPIT OUT!
+        // Crossing curved circular slate drop lip: one-sided ballistic support
         b.vy -= GRAVITY * dt;
         const sinTheta = Math.max(0, Math.min(0.95, lip.overhang / R));
         const cosTheta = Math.sqrt(Math.max(0.05, 1 - sinTheta * sinTheta));
         const lipSupportY = R * cosTheta;
+        const vToDrop = b.vx * lip.toDropX + b.vz * lip.toDropZ;
 
         if (b.y <= lipSupportY) {
           b.y = lipSupportY;
-          const vnLip = (b.vx * lip.toDropX + b.vz * lip.toDropZ) * sinTheta + b.vy * cosTheta;
-          if (vnLip < 0) {
-            b.vx -= vnLip * lip.toDropX * sinTheta;
-            b.vz -= vnLip * lip.toDropZ * sinTheta;
-            b.vy -= vnLip * cosTheta;
+          if (vToDrop >= 0) {
+            const vnLip = vToDrop * sinTheta + b.vy * cosTheta;
+            if (vnLip < 0) {
+              b.vx -= vnLip * lip.toDropX * sinTheta;
+              b.vz -= vnLip * lip.toDropZ * sinTheta;
+              b.vy -= vnLip * cosTheta;
+            }
+          } else {
+            // Rim-high jaw spit-out exiting over shallow lip bevel stays level on the cloth
+            b.vy = 0;
+            const stepLoss = Math.max(0.88, 1 - 0.18 * sinTheta);
+            b.vx *= stepLoss;
+            b.vz *= stepLoss;
           }
           const lipResistSin = 0.14; // ~4 mm cloth-over-slate bevel Lip Hang friction band
           if (sinTheta > lipResistSin) {
@@ -535,9 +546,9 @@ export class PhysicsWorld {
 
         // If a jaw/liner rebound carries the ball back onto the slate shelf, climb back cleanly to y = R
         const postLip = queryPocketLip(b.x, b.z, this.spec);
-        if ((!postLip || postLip.overhang <= 0) && b.y < R && b.y > R * 0.45) {
+        if ((!postLip || postLip.overhang <= 0) && b.y < R && b.y >= R * 0.72) {
           b.y = R;
-          if (b.vy < 0) b.vy = -b.vy * 0.2;
+          b.vy = 0;
         }
       } else if (b.y > R + 1e-5 || b.vy > 1e-4) {
         b.x += b.vx * dt;
@@ -713,6 +724,39 @@ export class PhysicsWorld {
     for (let i = 0; i < this.balls.length; i++) {
       const b = this.balls[i];
       if (!b.active || b.pocketed) continue;
+      // Once committed below slate rim (b.y < 0.72R), enforce 360-degree tapered leather well containment
+      // and skip 2D above-bed rail/jaw checks so falling balls never clip walls or rattle jaws underground
+      if (b.y < R * 0.72) {
+        const nearIdx = this.findNearestPocketIndex(b.x, b.z);
+        const nearP = this.spec.pockets[nearIdx];
+        const tDepth = Math.max(0, Math.min(1, Math.max(0, -b.y) / 0.156));
+        const wellR = nearP.dropRadius * (1.0 - 0.12 * tDepth);
+        const effBallR = b.y > 0 ? Math.sqrt(Math.max(0, R * R - b.y * b.y)) : R;
+        const maxCenterR = Math.max(0.004, wellR - effBallR - 0.0005);
+        const dx = b.x - nearP.dropX;
+        const dz = b.z - nearP.dropZ;
+        const dist = Math.hypot(dx, dz);
+        if (dist > maxCenterR && dist > 1e-6) {
+          const nx = -dx / dist;
+          const nz = -dz / dist;
+          b.x = nearP.dropX - nx * maxCenterR;
+          b.z = nearP.dropZ - nz * maxCenterR;
+          const vn = b.vx * nx + b.vz * nz;
+          if (vn < 0) {
+            b.vx -= 1.2 * vn * nx;
+            b.vz -= 1.2 * vn * nz;
+            b.vx *= 0.82;
+            b.vz *= 0.82;
+          }
+        }
+        if (b.y < -0.04) {
+          const pull = Math.min(1, (-b.y - 0.04) * 18 * dt);
+          b.x += (nearP.dropX - b.x) * pull;
+          b.z += (nearP.dropZ - b.z) * pull;
+        }
+        continue;
+      }
+
       if (b.y > this.spec.cushionHeight + R) continue;
 
       // 3a. Curved pocket back-liner cup collision (bounds pocket throat & drives back-draft downward)
@@ -723,10 +767,10 @@ export class PhysicsWorld {
         const lx = b.x - p.linerX;
         const lz = b.z - p.linerZ;
         const lDist = Math.hypot(lx, lz);
-        // Only test this pocket's liner cup when ball is actually near this pocket!
+        // Only test this pocket's liner cup when ball is actually near this pocket
         if (lDist > p.linerRadius + R * 1.4) continue;
         const backDot = lx * p.inX + lz * p.inZ;
-        // Strictly the back semicircle of the pocket cup (never block the front throat entrance!)
+        // Strictly the back semicircle of the pocket cup (never block the front throat entrance)
         if (backDot < 0) continue;
         const maxCenterInLiner = p.linerRadius - R;
         if (lDist > maxCenterInLiner && lDist > 1e-6) {
@@ -738,15 +782,20 @@ export class PhysicsWorld {
           const vn = b.vx * nx + b.vz * nz;
           if (vn < 0) {
             const impactSpeed = -vn;
-            const isRimHigh = b.y > R * 0.72;
-            const eLin =
-              isRimHigh && impactSpeed > 2.2 ? Math.min(0.8, this.spec.eLiner + 0.34) : this.spec.eLiner;
+            const isRimHigh = b.y > R * 0.82;
+            const rattledJaw = this.jawRattledBalls.has(b.id);
+            const axialAlign = -(nx * p.inX + nz * p.inZ);
+            // Only hard jaw-rattled or grazing shoulder rim-high hits (> 3.2 m/s) can spit out; normal pace drives downward
+            const canSpitRim =
+              isRimHigh && impactSpeed > 3.2 && (rattledJaw || axialAlign < 0.84);
+            const eLin = canSpitRim
+              ? Math.min(0.78, this.spec.eLiner + 0.34)
+              : this.spec.eLiner * 0.82;
             b.vx -= (1 + eLin) * vn * nx;
             b.vz -= (1 + eLin) * vn * nz;
-            if (!isRimHigh || impactSpeed < 2.6) {
-              b.vy -= impactSpeed * Math.sin(p.backDraftRad) * 1.15;
-            } else {
-              b.vy += impactSpeed * 0.04;
+            if (!canSpitRim) {
+              b.vy =
+                Math.min(b.vy, 0) - Math.max(0.35, impactSpeed) * Math.sin(p.backDraftRad) * 1.35;
             }
             // Pocket back-liner contact does NOT count as a table rail/cushion contact
             if (impactSpeed > 0.08) {
@@ -764,10 +813,6 @@ export class PhysicsWorld {
           break;
         }
       }
-
-      // Skip cushion/jaw collisions once ball has dropped well below slate rim
-      if (b.y < -0.02) continue;
-
       const contact = intersectBallRail(b.x, b.z, R, this.geometry);
       if (contact) {
         b.x += contact.nx * (contact.penetration + 1e-5);
@@ -776,16 +821,14 @@ export class PhysicsWorld {
         const vn = b.vx * contact.nx + b.vz * contact.nz;
         if (vn < 0) {
           const impactSpeed = -vn;
-          // Hard jaw facings use spec.eJaw (higher restitution -> authentic high-speed rattle/Spit-Out!)
+          if (contact.isJaw) {
+            this.jawRattledBalls.add(b.id);
+          }
+          // Hard jaw facings use spec.eJaw (higher restitution for high-speed jaw rattle / Spit-Out)
           const baseE = contact.isJaw ? this.spec.eJaw : this.spec.eCushion;
           const eEff = Math.min(0.93, baseE * (0.94 + 0.08 * Math.exp(-0.24 * impactSpeed)));
-          // Let's compute exact r_c = (-rHoriz*nx, +hOffset, -rHoriz*nz):
-          // (w x r_c) . n = (wy*(-rHoriz*nz) - wz*hOffset)*nx + (wx*hOffset - wy*(-rHoriz*nx))*nz
-          //               = hOffset * (wx*nz - wz*nx)
-          // For ball moving +X hitting n=(-1,0,0) with topspin (wz < 0): wx*nz - wz*nx = -wz*(-1) = +wz < 0 (into rail)
-          const vRollNoseN = hOffset * (b.wx * contact.nz - b.wz * contact.nx);
-          const vnEff = vn + vRollNoseN * 0.28;
-          const jn = -(1 + eEff) * Math.min(vn * 0.85, vnEff);
+          // Energy-passive normal impulse along contact normal
+          const jn = -(1 + eEff) * vn;
 
           b.vx += jn * contact.nx;
           b.vz += jn * contact.nz;
@@ -794,30 +837,28 @@ export class PhysicsWorld {
           const tx = -contact.nz;
           const tz = contact.nx;
 
-          // Horizontal surface slip along t at cushion nose (running/reverse English coupling!)
+          // Horizontal surface slip along t at cushion nose (running/reverse English coupling)
           // (w x r_c) . t = wy * rHoriz
           const vt = b.vx * tx + b.vz * tz + b.wy * rHoriz;
           const muRail = contact.isJaw ? CUSHION_MU * 0.85 : CUSHION_MU;
           const maxJt = muRail * jn;
-          const jt = Math.max(-maxJt, Math.min(maxJt, -vt / 3.5));
+          const noSlipDenom = 1 + (2.5 * rHoriz * rHoriz) / (R * R);
+          const jt = Math.max(-maxJt, Math.min(maxJt, -vt / noSlipDenom));
 
           b.vx += jt * tx;
           b.vz += jt * tz;
           b.wy += ((2.5 * rHoriz) / (R * R)) * jt;
 
-          // Vertical surface slip at cushion nose (topspin drives forward, backspin checks up)
-          // (w x r_c)_y = rHoriz * (wz * nx - wx * nz)
-          const vNoseY = rHoriz * (b.wz * contact.nx - b.wx * contact.nz);
+          // Vertical surface slip at cushion nose: (w x r_c)_y = rHoriz * (wx * nz - wz * nx)
+          const vNoseY = rHoriz * (b.wx * contact.nz - b.wz * contact.nx);
           const maxJy = muRail * 0.65 * jn;
-          const jy = Math.max(-maxJy, Math.min(maxJy, -vNoseY / 3.5));
+          const jy = Math.max(-maxJy, Math.min(maxJy, -vNoseY / noSlipDenom));
 
-          // Torque from normal impulse at +hOffset + vertical friction jy at -rHoriz*n:
-          // r_c x J = (hOffset*jn*nz + rHoriz*nz*jy, 0, -hOffset*jn*nx - rHoriz*nx*jy)
+          // Torque from normal impulse at +hOffset + vertical friction jy at -rHoriz*n
           const invI = 2.5 / (R * R);
           const torqueScalar = hOffset * jn * 0.35 + rHoriz * jy;
           b.wx += invI * torqueScalar * contact.nz;
           b.wz -= invI * torqueScalar * contact.nx;
-
           this.shotEvents.allCushionContacts.add(b.id);
           if (this.hasFirstContact) {
             this.shotEvents.cushionContactsAfterContact.add(b.id);

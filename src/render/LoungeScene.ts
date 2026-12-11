@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BallState, FeltTheme, TableSpec, VenueId } from '../types/game';
-import { buildCushionGeometry } from '../physics/cushionGeometry';
+import { buildCushionGeometry, queryPocketLip } from '../physics/cushionGeometry';
+import { POCKET_SETTLE_Y } from '../physics/PhysicsWorld';
 import { SNOOKER_SPOTS } from '../physics/tableSpecs';
 import { CUSHION_THICK, getTableRailHeights, WOOD_BORDER } from '../physics/cueClearance';
 import {
@@ -1077,9 +1078,20 @@ export class LoungeScene {
     bedAo.position.y = 0.0004;
     this.tableRoot.add(bedAo);
 
-    // 1c. Delicate chalk-dust & playing-lane brushed wear patina
-    const patinaGeom = new THREE.PlaneGeometry(length, width);
+    // 1c. Delicate chalk-dust & playing-lane brushed wear patina carved with the same 6 pocket holes
+    const patinaGeom = new THREE.ShapeGeometry(bedShape, 36);
     patinaGeom.rotateX(-Math.PI / 2);
+    {
+      const pos = patinaGeom.attributes.position;
+      const uvs = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) {
+        const u = Math.max(0, Math.min(1, (pos.getX(i) + halfL) / length));
+        const v = Math.max(0, Math.min(1, 1 - (pos.getZ(i) + halfW) / width));
+        uvs[i * 2] = u;
+        uvs[i * 2 + 1] = v;
+      }
+      patinaGeom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    }
     const patinaMat = new THREE.MeshBasicMaterial({
       map: this.feltTextures.bedPatinaMap,
       transparent: true,
@@ -1119,13 +1131,20 @@ export class LoungeScene {
       bufferGeom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     };
 
-    // 3. Profiled K66 beveled cushion rails with smooth rounded nose and recessed under-nose shadow overhang
+    // 3. Profiled K66 beveled cushion rails with exact shared cross-section for G1-continuous jaw knuckles
+    const k66Curve = new THREE.Path();
+    k66Curve.moveTo(0.014, 0.0);
+    k66Curve.lineTo(0.002, noseY * 0.82);
+    k66Curve.quadraticCurveTo(-0.001, noseY * 0.98, 0.004, noseY * 1.04);
+    k66Curve.quadraticCurveTo(0.011, railH, 0.02, railH);
+    const k66SampledPts = k66Curve.getPoints(12);
+
     const buildCushionProfile = (segLen: number): THREE.ExtrudeGeometry => {
       const shape = new THREE.Shape();
-      shape.moveTo(0.014, 0.0);
-      shape.lineTo(0.002, noseY * 0.82);
-      shape.quadraticCurveTo(-0.001, noseY * 0.98, 0.004, noseY * 1.04);
-      shape.quadraticCurveTo(0.011, railH, 0.02, railH);
+      shape.moveTo(k66SampledPts[0].x, k66SampledPts[0].y);
+      for (let i = 1; i < k66SampledPts.length; i++) {
+        shape.lineTo(k66SampledPts[i].x, k66SampledPts[i].y);
+      }
       shape.lineTo(cushionThick + 0.004, railH);
       shape.lineTo(cushionThick + 0.004, 0.0);
       shape.closePath();
@@ -1165,32 +1184,58 @@ export class LoungeScene {
         strip.rotation.y = Math.atan2(seg.nz, -seg.nx);
         this.tableRoot.add(strip);
       } else if (seg.kind === 'bevel') {
-        // Dark vulcanized rubber pocket facing lining angled 9-ball pocket throat
+        // Solid dark pocket-throat cheek block sealing the gap between the cushion jaw and circular pocket casting
         const segLen = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az);
-        const midX = (seg.ax + seg.bx) * 0.5;
-        const midZ = (seg.az + seg.bz) * 0.5;
-        const faceGeom = new THREE.BoxGeometry(0.008, railH * 0.96, segLen * 0.85);
-        const face = new THREE.Mesh(faceGeom, pocketFacingMat);
-        face.position.set(midX - seg.nx * 0.004, railH * 0.48, midZ - seg.nz * 0.004);
-        face.rotation.y = Math.atan2(seg.nz, -seg.nx);
-        face.castShadow = true;
-        this.tableRoot.add(face);
+        if (segLen > 1e-4) {
+          const dx = (seg.bx - seg.ax) / segLen;
+          const dz = (seg.bz - seg.az) / segLen;
+          const pk = spec.pockets[seg.pocketIndex];
+          let visEnd = segLen;
+          if (pk) {
+            const ox = seg.ax - pk.dropX;
+            const oz = seg.az - pk.dropZ;
+            const targetR = pk.dropRadius * 1.045;
+            const B = ox * dx + oz * dz;
+            const C = ox * ox + oz * oz - targetR * targetR;
+            const disc = B * B - C;
+            if (disc >= 0) {
+              const tEntry = -B - Math.sqrt(disc);
+              if (tEntry > 0.002) visEnd = Math.min(segLen, tEntry + 0.008);
+            }
+          }
+          const visStart = 0;
+          const visLen = Math.max(0.01, visEnd - visStart);
+          const midT = (visStart + visEnd) * 0.5;
+          const midX = seg.ax + dx * midT;
+          const midZ = seg.az + dz * midT;
+          // Outward thickness fills the void behind the jaw up to the walnut rail and under the brass plate
+          const cheekThick = spec.jawProfile === 'beveled' ? 0.036 : 0.034;
+          const cheekH = railH + 0.004;
+          const faceGeom = new THREE.BoxGeometry(cheekThick, cheekH, visLen);
+          const face = new THREE.Mesh(faceGeom, pocketFacingMat);
+          face.position.set(
+            midX - seg.nx * (cheekThick * 0.5),
+            cheekH * 0.5 - 0.004,
+            midZ - seg.nz * (cheekThick * 0.5)
+          );
+          face.rotation.y = Math.atan2(seg.nz, -seg.nx);
+          face.castShadow = false;
+          face.receiveShadow = true;
+          this.tableRoot.add(face);
+        }
       }
     }
 
-    // 4. Sculpted K66-profiled jaw knuckles (revolved Lathe matching exact rail cross-section!)
-    const jawLathePts = [
-      new THREE.Vector2(Math.max(0.003, jawRadius - 0.013), 0.0),
-      new THREE.Vector2(jawRadius - 0.002, noseY * 0.82),
-      new THREE.Vector2(jawRadius, noseY * 0.98),
-      new THREE.Vector2(Math.max(0.003, jawRadius - 0.004), railH * 0.96),
-      new THREE.Vector2(Math.max(0.002, jawRadius - 0.009), railH),
-      new THREE.Vector2(0.0005, railH),
-    ];
-    const jawLatheGeom = new THREE.LatheGeometry(jawLathePts, 24);
+    // 4. Sculpted K66-profiled jaw knuckles sharing exact nose-to-crown radial offsets (zero bulge/step at rail seam)
+    const jawLathePts: THREE.Vector2[] = [];
+    for (let i = 0; i < k66SampledPts.length; i++) {
+      const pt = k66SampledPts[i];
+      jawLathePts.push(new THREE.Vector2(Math.max(0.001, jawRadius - pt.x), pt.y));
+    }
+    jawLathePts.push(new THREE.Vector2(0.0005, railH));
+    const jawLatheGeom = new THREE.LatheGeometry(jawLathePts, 36);
     jawLatheGeom.computeVertexNormals();
     applyWorldUVs(jawLatheGeom, 1.95);
-
     for (const jaw of geom.jaws) {
       const knuckle = new THREE.Mesh(jawLatheGeom, cushionFeltMat);
       knuckle.position.set(jaw.cx, 0, jaw.cz);
@@ -1304,7 +1349,7 @@ export class LoungeScene {
 
     // 6. Handcrafted Recessed 3D Pockets: cloth-rolled slate lip, depth-shaded leather wells, flush cast-brass plates & hoods
     for (const p of spec.pockets) {
-      const outAngle = Math.atan2(p.dropZ - p.z, p.dropX - p.x);
+      const outAngle = Math.atan2(p.inZ, p.inX);
 
       // Open-top depth-shaded 3D leather pocket well seated flush against the carved slate rim (y = 0 -> -0.155m)
       const wellWall = new THREE.Mesh(
@@ -1332,13 +1377,14 @@ export class LoungeScene {
       wellFloor.position.set(p.dropX, -0.152, p.dropZ);
       this.tableRoot.add(wellFloor);
 
-      // Matte dark-leather upper throat liner seamlessly wrapping behind the pocket rim up to the hood
-      const linerArc = p.kind === 'corner' ? Math.PI * 1.38 : Math.PI * 1.15;
+      // Matte dark-leather upper throat liner tucked cleanly beneath the brass pocket plate
+      const linerArc = p.kind === 'corner' ? Math.PI * 1.18 : Math.PI * 1.02;
+      const linerHeight = Math.max(0.02, railTopY - 0.004);
       const linerGeom = new THREE.CylinderGeometry(
-        p.dropRadius * 1.07,
-        p.dropRadius * 1.04,
-        railTopY + 0.012,
-        24,
+        p.dropRadius * 1.045,
+        p.dropRadius * 1.02,
+        linerHeight,
+        28,
         1,
         true,
         0,
@@ -1347,7 +1393,7 @@ export class LoungeScene {
       const liner = new THREE.Mesh(linerGeom, leatherMat);
       liner.material.side = THREE.DoubleSide;
       liner.rotation.y = Math.PI * 0.5 - outAngle - linerArc * 0.5;
-      liner.position.set(p.dropX, (railTopY - 0.004) * 0.5, p.dropZ);
+      liner.position.set(p.dropX, linerHeight * 0.5 - 0.004, p.dropZ);
       liner.castShadow = false;
       this.tableRoot.add(liner);
 
@@ -1360,8 +1406,8 @@ export class LoungeScene {
       this.tableRoot.add(basket);
 
       // Flush Cast-Brass Pocket Plate trimmed cleanly to the walnut rail outer edge
-      const plateArc = p.kind === 'corner' ? Math.PI * 1.28 : Math.PI * 1.04;
-      const plateInnerR = p.dropRadius * 1.05;
+      const plateArc = p.kind === 'corner' ? Math.PI * 1.24 : Math.PI * 1.04;
+      const plateInnerR = p.dropRadius * 1.04;
       const distToOuterEdge =
         p.kind === 'side'
           ? Math.max(plateInnerR + 0.018, outerHalfW - Math.abs(p.dropZ) + 0.006)
@@ -1369,37 +1415,67 @@ export class LoungeScene {
               plateInnerR + 0.024,
               Math.hypot(outerHalfL - Math.abs(p.dropX), outerHalfW - Math.abs(p.dropZ)) * 0.96
             );
-      const plateOuterR = Math.min(plateInnerR + 0.056, distToOuterEdge);
+      const plateOuterR = Math.min(plateInnerR + 0.058, distToOuterEdge);
       const plateShape = new THREE.Shape();
       plateShape.absarc(0, 0, plateOuterR, -plateArc * 0.5, plateArc * 0.5, false);
       plateShape.absarc(0, 0, plateInnerR, plateArc * 0.5, -plateArc * 0.5, true);
       plateShape.closePath();
 
       const plateGeom = new THREE.ExtrudeGeometry(plateShape, {
-        depth: 0.014,
+        depth: 0.011,
         bevelEnabled: true,
-        bevelThickness: 0.003,
-        bevelSize: 0.0025,
+        bevelThickness: 0.002,
+        bevelSize: 0.002,
         bevelSegments: 2,
-        curveSegments: 24,
+        curveSegments: 28,
       });
       plateGeom.rotateX(Math.PI / 2);
       const plate = new THREE.Mesh(plateGeom, brassMat);
       plate.rotation.y = -outAngle;
-      plate.position.set(p.dropX, railTopY + 0.003, p.dropZ);
+      plate.position.set(p.dropX, railTopY + 0.0012, p.dropZ);
       plate.castShadow = false;
       plate.receiveShadow = true;
       this.tableRoot.add(plate);
 
-      // Stitched dark espresso leather pocket hood wrapping cleanly around the inner brass rim
-      const hoodArc = p.kind === 'corner' ? Math.PI * 1.2 : Math.PI * 0.96;
-      const hoodGeom = new THREE.TorusGeometry(p.dropRadius * 1.1, 0.013, 14, 28, hoodArc);
+      // Solid 3D pocket casting body spanning from brass plate down to walnut apron bottom (zero see-through gaps)
+      const bodyDepth = railTopY - railBodyBottom - 0.006;
+      const bodyGeom = new THREE.ExtrudeGeometry(plateShape, {
+        depth: bodyDepth,
+        bevelEnabled: false,
+        curveSegments: 28,
+      });
+      bodyGeom.rotateX(Math.PI / 2);
+      const pocketBody = new THREE.Mesh(bodyGeom, leatherMat);
+      pocketBody.rotation.y = -outAngle;
+      pocketBody.position.set(p.dropX, railTopY - 0.006, p.dropZ);
+      pocketBody.castShadow = false;
+      pocketBody.receiveShadow = true;
+      this.tableRoot.add(pocketBody);
+
+      // Low-profile contoured leather pocket rim nested flush along inner brass edge with rounded end caps
+      const hoodArc = p.kind === 'corner' ? Math.PI * 1.04 : Math.PI * 0.9;
+      const hoodR = plateInnerR + 0.003;
+      const hoodTubeR = 0.0065;
+      const hoodScaleY = 0.58;
+      const hoodY = railTopY + 0.0015;
+      const hoodGeom = new THREE.TorusGeometry(hoodR, hoodTubeR, 14, 32, hoodArc);
       hoodGeom.rotateX(Math.PI / 2);
       const hood = new THREE.Mesh(hoodGeom, leatherMat);
       hood.rotation.y = -(outAngle - hoodArc * 0.5);
-      hood.position.set(p.dropX, railTopY + 0.004, p.dropZ);
+      hood.scale.set(1, hoodScaleY, 1);
+      hood.position.set(p.dropX, hoodY, p.dropZ);
       hood.castShadow = false;
       this.tableRoot.add(hood);
+
+      const capGeom = new THREE.SphereGeometry(hoodTubeR, 12, 10);
+      for (const sideSign of [-1, 1] as const) {
+        const capAng = outAngle + sideSign * hoodArc * 0.5;
+        const cap = new THREE.Mesh(capGeom, leatherMat);
+        cap.scale.set(1, hoodScaleY, 1);
+        cap.position.set(p.dropX + Math.cos(capAng) * hoodR, hoodY, p.dropZ + Math.sin(capAng) * hoodR);
+        cap.castShadow = false;
+        this.tableRoot.add(cap);
+      }
 
       // Interactive pocket call indicator ring
       const markerGeom = new THREE.RingGeometry(p.dropRadius * 0.72, p.dropRadius * 1.04, 28);
@@ -1419,21 +1495,53 @@ export class LoungeScene {
     }
 
     // 7. Table cabinet apron + subtle inlaid brass pinstripe + turned walnut legs
-    const apron = new THREE.Mesh(
-      new THREE.BoxGeometry(outerHalfL * 1.94, 0.2, outerHalfW * 1.9),
+    // Built with recessed inner chassis + open pocket bays so zero wood or brass occludes the 6 pocket wells
+    const apronHalfX = outerHalfL * 0.97;
+    const apronHalfZ = outerHalfW * 0.95;
+    const apronH = 0.2;
+    const apronY = -0.15;
+    const skirtThick = 0.036;
+
+    const innerChassis = new THREE.Mesh(
+      new THREE.BoxGeometry(Math.max(0.4, (halfL - 0.085) * 2), apronH, Math.max(0.4, (halfW - 0.085) * 2)),
       walnutMat
     );
-    apron.position.y = -0.15;
-    apron.castShadow = true;
-    apron.receiveShadow = true;
-    this.tableRoot.add(apron);
+    innerChassis.position.y = apronY;
+    innerChassis.castShadow = true;
+    innerChassis.receiveShadow = true;
+    this.tableRoot.add(innerChassis);
 
-    const trimBand = new THREE.Mesh(
-      new THREE.BoxGeometry(outerHalfL * 1.948, 0.008, outerHalfW * 1.908),
-      darkBrassMat
-    );
-    trimBand.position.y = -0.072;
-    this.tableRoot.add(trimBand);
+    const addApronPanel = (
+      cx: number,
+      cz: number,
+      sizeX: number,
+      sizeZ: number,
+      trimOffsetX: number,
+      trimOffsetZ: number
+    ): void => {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(sizeX, apronH, sizeZ), walnutMat);
+      panel.position.set(cx, apronY, cz);
+      panel.castShadow = true;
+      panel.receiveShadow = true;
+      this.tableRoot.add(panel);
+
+      const trim = new THREE.Mesh(
+        new THREE.BoxGeometry(sizeX + Math.abs(trimOffsetX) * 2, 0.008, sizeZ + Math.abs(trimOffsetZ) * 2),
+        darkBrassMat
+      );
+      trim.position.set(cx + trimOffsetX, -0.072, cz + trimOffsetZ);
+      this.tableRoot.add(trim);
+    };
+
+    for (const sz of [-1, 1] as const) {
+      const cz = sz * (apronHalfZ - skirtThick * 0.5);
+      addApronPanel((-halfL + cornerGap - sideGap) * 0.5, cz, longSegLen, skirtThick, 0, sz * 0.002);
+      addApronPanel((sideGap + halfL - cornerGap) * 0.5, cz, longSegLen, skirtThick, 0, sz * 0.002);
+    }
+    for (const sx of [-1, 1] as const) {
+      const cx = sx * (apronHalfX - skirtThick * 0.5);
+      addApronPanel(cx, 0, skirtThick, endSegLen, sx * 0.002, 0);
+    }
 
     const legXCoords =
       spec.mode === 'snooker' ? [-halfL * 0.85, 0, halfL * 0.85] : [-halfL * 0.82, halfL * 0.82];
@@ -1582,16 +1690,48 @@ export class LoungeScene {
 
       const visible = b.active && !b.pocketed;
       mesh.visible = visible;
-      if (shadow) shadow.visible = visible && b.y > R * 0.55;
 
       if (visible) {
         mesh.position.set(b.x, b.y, b.z);
         mesh.quaternion.set(b.qx, b.qy, b.qz, b.qw);
-        if (shadow && b.y > R * 0.55) {
-          shadow.position.set(b.x, 0.0009, b.z);
-          const heightFactor = Math.max(0.3, 1 - Math.abs(b.y - R) * 2.5);
-          shadow.scale.setScalar(heightFactor);
+
+        const mat = this.ballMaterials.get(b.id);
+        if (mat) {
+          const fadeTopY = R * 0.75;
+          if (b.y < fadeTopY) {
+            const depthRatio = Math.max(
+              0.03,
+              Math.min(1, (b.y - POCKET_SETTLE_Y) / (fadeTopY - POCKET_SETTLE_Y))
+            );
+            const shade = Math.pow(depthRatio, 1.6);
+            mat.color.setRGB(shade, shade, shade);
+            mat.envMapIntensity = 1.35 * shade;
+            mat.clearcoat = shade;
+          } else {
+            mat.color.setRGB(1, 1, 1);
+            mat.envMapIntensity = 1.35;
+            mat.clearcoat = 1.0;
+          }
         }
+
+        if (shadow) {
+          const lip = queryPocketLip(b.x, b.z, spec);
+          const lipFade =
+            lip && lip.overhang > -R * 0.25
+              ? Math.max(0, 1 - (lip.overhang + R * 0.25) / (R * 0.65))
+              : 1;
+          const airFade = Math.max(0, 1 - Math.abs(b.y - R) * 4.5);
+          const visFactor = lipFade * airFade;
+          shadow.visible = visFactor > 0.02;
+          if (shadow.visible) {
+            shadow.position.set(b.x, 0.0009, b.z);
+            const heightFactor = Math.max(0.35, 1 - Math.abs(b.y - R) * 2.5);
+            shadow.scale.setScalar(heightFactor);
+            (shadow.material as THREE.MeshBasicMaterial).opacity = visFactor;
+          }
+        }
+      } else if (shadow) {
+        shadow.visible = false;
       }
     }
   }
