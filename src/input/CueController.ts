@@ -178,7 +178,7 @@ export interface CueControllerCallbacks {
   onWalkOrbitDelta: (deltaYaw: number, deltaPitchDeg: number) => void;
   onFreeLookDelta: (deltaYaw: number, deltaPitchDeg: number) => void;
   onZoomDelta: (delta: number) => void;
-  onCameraShortcut: (key: 'v' | 'o' | 'c') => void;
+  onCameraShortcut: (key: 'v' | 'o' | 'c', toggle?: boolean) => void;
   onSightingDown: () => void;
   onSightingUp: (wasHold: boolean) => void;
   onSightingCyclePocket: () => void;
@@ -813,6 +813,7 @@ export class CueController {
       KeyL: true,
       KeyN: true,
       KeyY: true,
+      KeyI: true,
       Tab: true,
     };
     window.addEventListener('keydown', (e) => {
@@ -911,13 +912,13 @@ export class CueController {
       // Camera view & replay shortcuts work even while watching balls roll or AI shooting
       if (this.cb.canLookAround()) {
         if (e.code === 'KeyV') {
-          this.cb.onCameraShortcut('v');
+          this.cb.onCameraShortcut('v', true);
           return;
-        } else if (e.code === 'KeyO') {
-          this.cb.onCameraShortcut('o');
+        } else if (e.code === 'KeyY' || e.code === 'KeyO') {
+          this.cb.onCameraShortcut('o', true);
           return;
         } else if (e.code === 'KeyC') {
-          this.cb.onCameraShortcut('c');
+          this.cb.onCameraShortcut('c', false);
           return;
         } else if (e.code === 'KeyP') {
           if (!this.state.isStroking && !this.state.isCharging) {
@@ -998,7 +999,7 @@ export class CueController {
         this.adjustPowerLimit(0.05);
       } else if (e.code === 'KeyS') {
         this.beginStrokeOrCharge();
-      } else if (e.code === 'KeyY') {
+      } else if (e.code === 'KeyI') {
         this.cb.onUseShotClockExtension();
       } else if (e.code === 'Space') {
         e.preventDefault();

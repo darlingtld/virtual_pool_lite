@@ -728,7 +728,7 @@ export class HudOverlay {
             <span class="clock-pill ${isUrgent ? 'urgent' : ''}">⏱ ${secWhole}s</span>
             ${
               mc?.extensionAvailable
-                ? `<button class="clock-ext-btn" id="hud-clock-ext">+30s ${isZh ? '延时 (Y)' : 'Ext (Y)'}</button>`
+                ? `<button class="clock-ext-btn" id="hud-clock-ext">+30s ${isZh ? '延时 (I)' : 'Ext (I)'}</button>`
                 : ''
             }
           `;
@@ -752,10 +752,12 @@ export class HudOverlay {
       }
     }
 
-    // Contextual bottom-left compact keybinds (only shows the 6–7 keys relevant right now!)
+    // Contextual bottom-left compact keybinds (always surfaces Y overhead & V walk views!)
     const isReplay = guide?.phase === 'REPLAYING';
     const isLayout = guide?.phase === 'LAYOUT_EDIT';
     const isSighting = guide?.cameraMode === 'target_sight';
+    const isOverhead = guide?.cameraMode === 'overhead';
+    const isWalk = guide?.cameraMode === 'walk';
     const isPractice = guide?.practice && guide.practice.sessionKind !== 'match';
     const hintsText = isLayout
       ? isZh
@@ -767,19 +769,27 @@ export class HudOverlay {
           : 'Replay: Space Pause · [/] Speed · 1 Stance / 2 Pocket / 3 Top · RMB Orbit · P/Esc Exit'
         : isSighting
           ? isZh
-            ? '目标球看线（瞄准已锁定）：Tab 切袋口 · N 切目标球 · 鼠标环绕 · C/G 回趴低姿态'
-            : 'Target Sight (Aim Locked): Tab Pocket · N Ball · Mouse Orbit · C/G Return to Stance'
-          : isPractice
+            ? '目标球看线（瞄准已锁定）：Tab 切袋口 · N 切目标球 · 鼠标环绕 · Y 俯视 · V 绕桌 · C/G 回瞄准'
+            : 'Target Sight (Aim Locked): Tab Pocket · N Ball · Orbit · Y Top · V Walk · C/G Return'
+          : isOverhead
             ? isZh
-              ? '左键/S 出杆 · U 撤回重打 · L 摆球编辑 · G 看目标球 · P 回放 · F 切杆 · K 擦粉 · E 塞球'
-              : 'LMB/S Stroke · U Undo · L Layout · G Sight · P Replay · F Cue · K Chalk · E Spin'
-            : isZh
-              ? settings.strokeMode === 'vp4_stroke'
-                ? '左键/S 推拉 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
-                : '左键/S/Space 蓄力 · G 看目标球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · B 抬杆 · H 规则'
-              : settings.strokeMode === 'vp4_stroke'
-                ? 'LMB/S Stroke · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules'
-                : 'LMB/S/Space Charge · G Sight · F Cue · K Chalk · P Replay · E Spin · B Elev · H Rules';
+              ? '俯视全桌：滚轮/Z/X 缩放 · V 绕桌环视 · Y/C 回趴低瞄准'
+              : 'Overhead View: Wheel/Z/X Zoom · V Walk Orbit · Y/C Return to Stance'
+            : isWalk
+              ? isZh
+                ? '绕桌环视：鼠标/右键环绕 · 滚轮/Z/X 缩放 · Y 俯视全桌 · V/C 回趴低瞄准'
+                : 'Walk View: Mouse/RMB Orbit · Wheel/Z/X Zoom · Y Overhead · V/C Return to Stance'
+              : isPractice
+                ? isZh
+                  ? '左键/S 出杆 · Y 俯视全桌 · V 绕桌环视 · G 看球 · U 撤回 · L 摆球 · P 回放 · F 切杆 · K 擦粉'
+                  : 'LMB/S Stroke · Y Overhead · V Walk · G Sight · U Undo · L Layout · P Replay · F Cue · K Chalk'
+                : isZh
+                  ? settings.strokeMode === 'vp4_stroke'
+                    ? '左键/S 推拉 · Y 俯视全桌 · V 绕桌环视 · G 看球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · H 规则'
+                    : '左键/S/Space 蓄力 · Y 俯视全桌 · V 绕桌环视 · G 看球 · F 切杆 · K 擦粉 · P 回放 · E 塞球 · H 规则'
+                  : settings.strokeMode === 'vp4_stroke'
+                    ? 'LMB/S Stroke · Y Overhead · V Walk · G Sight · F Cue · K Chalk · P Replay · E Spin · H Rules'
+                    : 'LMB/S/Space Charge · Y Overhead · V Walk · G Sight · F Cue · K Chalk · P Replay · E Spin · H Rules';
     if (hintsText !== this.lastHintsText) {
       this.lastHintsText = hintsText;
       this.hintBarEl.textContent = hintsText;

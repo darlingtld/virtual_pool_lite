@@ -21,12 +21,12 @@
 
 ## 下载与安装 (macOS / Windows)
 
-直接前往 [GitHub Releases (`v1.2.4`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.4) 下载安装包：
+直接前往 [GitHub Releases (`v1.2.5`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.5) 下载安装包：
 
 ### macOS (Apple Silicon)
-- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.4-macos-arm64.dmg`
+- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.5-macos-arm64.dmg`
   双击打开后，将 `LeaffishPool.app` 拖入右侧 `Applications` 文件夹即可。
-- **ZIP 便携压缩包**：`LeaffishPool-v1.2.4-macos-arm64.zip`
+- **ZIP 便携压缩包**：`LeaffishPool-v1.2.5-macos-arm64.zip`
   解压后即可直接运行 `LeaffishPool.app`。
 
 > **macOS 首次打开提示**：当前安装包采用本地 ad-hoc 签名，未经过 Apple 公证。如 macOS 提示"无法验证开发者"或"已损坏"，在终端运行一次以下命令移除下载隔离属性即可正常启动：
@@ -38,9 +38,9 @@
 系统要求：macOS 15+ (arm64 / Apple Silicon)。
 
 ### Windows 10 / 11 (x64)
-- **NSIS 安装包（推荐）**：`LeaffishPool-v1.2.4-windows-x64-setup.exe`
+- **NSIS 安装包（推荐）**：`LeaffishPool-v1.2.5-windows-x64-setup.exe`
   自动创建开始菜单与桌面快捷方式，若系统缺少 WebView2 Runtime 会自动引导安装。
-- **单文件便携版**：`LeaffishPool-v1.2.4-windows-x64-portable.exe`
+- **单文件便携版**：`LeaffishPool-v1.2.5-windows-x64-portable.exe`
   静态链接 MSVC CRT 与 `WebView2LoaderStatic`，免安装、无额外 DLL，双击即玩。
 
 > **Windows 首次打开提示**：CI 构建的可执行文件未附带商业代码签名证书。如 Windows Defender SmartScreen 弹出"Windows 已保护你的电脑"，点击 **更多信息 → 仍要运行** 即可启动；游戏内按 `F11` 或 `Alt+Enter` 切换全屏。
@@ -75,7 +75,7 @@
 - **开局模式大厅与局内切模式**：启动默认进入 3D 球房环绕预览大厅，一屏切换三大赛制与五座球室，直进单人 AI 对战、本地双人同屏、离线生涯巡回赛、自由练习沙盒与 9 关专题训练；局内顶部栏、计分板与赛后结算均支持一键回到大厅。
 - **自由练习沙盒**：按 `L` 进入俯视拖拽摆球编辑器（左键拖球、右键移除/还原目标球），按 `U` 支持 **10 步快照撤回重打**，支持 20 槽自定义球型本地保存与紧凑 JSON 导出/导入。
 - **9 关专题训练 (Drills)**：覆盖直线定杆、经典切角、12 尺斯诺克长台、高低杆与加塞吃库走位（台呢渲染 3D 翠绿停球圈）、翻袋、跳球越障碍与斯诺克解球，无完整辅助线或在职业/硬核下通关可获 `★★★` 大师星。
-- **赛制、具名 AI 与生涯巡回**：支持抢 1/3/5/7/9 局与轮流/胜者开球，内置 4 位具名 AI（新手阿哲、球房老陈、职业林飒、大师顾衡）与快慢思考节奏，包含 4 站自动绑定主题球室的离线生涯巡回赛、45 秒出杆计时器（`Y` 键触发每局 1 次 `+30s` 延时）、对局统计总结与 8 项生涯成就。
+- **赛制、具名 AI 与生涯巡回**：支持抢 1/3/5/7/9 局与轮流/胜者开球，内置 4 位具名 AI（新手阿哲、球房老陈、职业林飒、大师顾衡）与快慢思考节奏，包含 4 站自动绑定主题球室的离线生涯巡回赛、45 秒出杆计时器（`I` 键触发每局 1 次 `+30s` 延时）、对局统计总结与 8 项生涯成就。
 
 ## 快捷键速查
 
@@ -85,8 +85,8 @@
 | `Space` | 蓄力模式出杆 · 自由球/开球摆球确认 · 回放暂停 |
 | `鼠标左右 / A·D / ←·→` | 瞄准方向（`Shift` 超微狙击精调，`Alt` 快速转身） |
 | `,` / `.` | 单步超微调瞄准角（`Shift` 更细，在 `G` 看线视角下同样可用） |
-| `右键 / V` | 自由环绕观察球台 |
-| `O` / `C` | 俯视全局 / 回到趴低瞄准姿态 |
+| `右键 / V` | 自由环绕观察球台（再按 `V` 或 `C` 回趴低瞄准） |
+| `Y / O` / `C` | 俯视整张球台（再按 `Y` 或 `C` 回趴低瞄准）/ 回到趴低瞄准姿态 |
 | `滚轮 / Z·X / PgUp·PgDn` | 拉近与拉远视角 |
 | `E` + 拖动 | 调整母球击球加塞点（或直接拖动右下角母球盘） |
 | `B` + 上下拖动 | 调整球杆抬杆俯角（扎杆/跳球） |
@@ -97,7 +97,7 @@
 | `1–6` (斯诺克) | 彩球阶段报彩（黄 2 至黑 7） |
 | `F` / `K` | 切换三杆装备 / 擦巧粉恢复 100% |
 | `L` / `U` | 练习模式俯视摆球编辑器 / 10 步撤回重打 |
-| `T` / `M` / `Y` / `H` / `Esc` | 切换辅助线 / 切换出杆方式 / 计时器 `+30s` 延时 / 规则速查 / 菜单或返回大厅 |
+| `T` / `M` / `I` / `H` / `Esc` | 切换辅助线 / 切换出杆方式 / 计时器 `+30s` 延时 / 规则速查 / 菜单或返回大厅 |
 | `F11` / `Alt+Enter` | Windows 原生客户端切换全屏（macOS 使用 `Cmd+F`） |
 
 ## 本地开发与源码打包
@@ -119,10 +119,10 @@ bun run typecheck
 bun run icon:gen build/icon-1024.png
 
 # 构建并签名原生 macOS App (输出到 build/LeaffishPool.app)
-./scripts/build-mac-app.sh 1.2.4
+./scripts/build-mac-app.sh 1.2.5
 
 # 打包可分发的 macOS DMG 与 ZIP 安装包 (输出到 build/)
-./scripts/package-dmg.sh 1.2.4
+./scripts/package-dmg.sh 1.2.5
 
 # Windows (.exe) 构建由 GitHub Actions (.github/workflows/build-windows.yml) 在 windows-latest 上自动完成：
 # 推送 v* 标签自动构建并上传至 GitHub Releases，也可在 Actions 页面手动触发 workflow_dispatch。

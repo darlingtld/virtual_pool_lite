@@ -371,7 +371,7 @@ export class GameApp {
       onWalkOrbitDelta: (dy, dp) => this.cameraRig.adjustWalkOrbit(dy, dp),
       onFreeLookDelta: (dy, dp) => this.cameraRig.adjustFirstPersonLook(dy, dp),
       onZoomDelta: (d) => this.cameraRig.adjustZoom(d, this.world.spec),
-      onCameraShortcut: (key) => this.handleCameraKey(key),
+      onCameraShortcut: (key, toggle) => this.handleCameraKey(key, toggle),
       onSightingDown: () => this.handleSightingDown(),
       onSightingUp: (wasHold) => this.handleSightingUp(wasHold),
       onSightingCyclePocket: () => this.handleSightingCyclePocket(),
@@ -1384,12 +1384,14 @@ export class GameApp {
       this.syncHudNow();
     }
   }
-  private handleCameraKey(key: 'v' | 'o' | 'c'): void {
+  private handleCameraKey(key: 'v' | 'o' | 'c', toggle: boolean = false): void {
     const cue = this.world.getCueBall();
     if (key === 'v') {
-      this.cameraRig.setMode('walk', this.world.spec, cue, this.controller.state.yaw);
+      const nextMode = toggle && this.cameraRig.mode === 'walk' ? 'aim' : 'walk';
+      this.cameraRig.setMode(nextMode, this.world.spec, cue, this.controller.state.yaw);
     } else if (key === 'o') {
-      this.cameraRig.setMode('overhead', this.world.spec, cue, this.controller.state.yaw);
+      const nextMode = toggle && this.cameraRig.mode === 'overhead' ? 'aim' : 'overhead';
+      this.cameraRig.setMode(nextMode, this.world.spec, cue, this.controller.state.yaw);
     } else if (key === 'c') {
       this.cameraRig.setMode('aim', this.world.spec, cue, this.controller.state.yaw);
     }

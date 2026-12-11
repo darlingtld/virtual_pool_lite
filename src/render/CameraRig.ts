@@ -55,6 +55,8 @@ export class CameraRig {
       this.walkYaw = aimYaw;
       this.walkDistance = spec.mode === 'snooker' ? 3.55 : 2.6;
       this.walkPitchDeg = 34;
+    } else if (mode === 'overhead') {
+      this.overheadZoom = 1.0;
     } else if (mode === 'follow') {
       this.initFollowFromCurrent();
     }
