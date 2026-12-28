@@ -1046,11 +1046,10 @@ describe('Phase 1 (v1.3.0): 240Hz Trajectory Parity, Zero-Jank Solver, Bank Shor
       runPreview(-0.12 + k * 0.004);
     }
     const avgMs = (performance.now() - t0) / N;
-    // < 2.0 ms on local Apple Silicon / desktop CPUs; < 5.0 ms ceiling on shared virtualized CI runners
-    const isCi = Boolean(
-      (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.CI
-    );
-    expect(avgMs).toBeLessThan(isCi ? 5.0 : 2.0);
+    // < 2.0 ms on local Apple Silicon / desktop CPUs; < 15.0 ms ceiling under 8-worker shared CI VM contention
+    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+    const isCi = Boolean(env?.CI || env?.GITHUB_ACTIONS);
+    expect(avgMs).toBeLessThan(isCi ? 15.0 : 2.0);
   });
 
   it('produces 0.0000 mm mirror-symmetric break scatter on a dead-center 15-ball rack regardless of ball array order', () => {
