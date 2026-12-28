@@ -1,12 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
 import {
   CueController,
+  OneEuroFilter1D,
   computeAimKeyYawRate,
   computeAimMouseDeltaRad,
   computeVP4StrokeSpeed,
   estimateForwardStrokeVelocity,
   type CueControllerCallbacks,
 } from '../src/input/CueController';
+import { CameraRig } from '../src/render/CameraRig';
+import { getShaftVibrationProfile } from '../src/render/CueStickMesh';
+import {
+  SoundEngine,
+  computeTableMotionMetrics,
+  planImpactVoices,
+} from '../src/audio/SoundEngine';
+import { createBallState } from '../src/physics/PhysicsWorld';
+import { TABLE_SPECS } from '../src/physics/tableSpecs';
 
 describe('Aiming Precision Curves (Mouse & Keyboard)', () => {
   it('delivers sub-millimeter precision on slow mouse nudges while ramping smoothly on fast sweeps', () => {
@@ -213,5 +224,114 @@ describe('Tauri Windows Desktop Host Input Parity', () => {
     const ctrlR = Object.assign(new Event('keydown', { cancelable: true }), { code: 'KeyR', altKey: false, ctrlKey: true, metaKey: false, repeat: false });
     mockWindow.dispatchEvent(ctrlR);
     expect(ctrlR.defaultPrevented).toBe(true);
+  });
+});
+
+describe('Phase 2 (v1.3.0): 1-Euro Stroke Filter, Shaft Flex, Aim-Safe Camera Presence & Spatial Acoustics', () => {
+  it('suppresses slow hand micro-jitter with OneEuroFilter1D while tracking fast forward strokes cleanly', () => {
+    const filter = new OneEuroFilter1D(1.2, 18.0, 4.0);
+    filter.filter(0.18, 0);
+    // Slow +/-1.5 mm tremor at 120Hz stays heavily attenuated
+    let maxDev = 0;
+    for (let i = 1; i <= 20; i++) {
+      const jitter = 0.18 + (i % 2 === 0 ? 0.0015 : -0.0015);
+      const out = filter.filter(jitter, i * 8);
+      maxDev = Math.max(maxDev, Math.abs(out - 0.18));
+    }
+    expect(maxDev).toBeLessThan(0.0006);
+
+    // Brisk forward delivery tracks through zero rapidly
+    const fast1 = filter.filter(0.09, 176);
+    const fast2 = filter.filter(-0.015, 192);
+    expect(fast1).toBeLessThan(0.14);
+    expect(fast2).toBeLessThan(0.04);
+  });
+
+  it('scales transverse shaft vibration frequencies and stiffness across Maple, Ash, LD, and Carbon cues', () => {
+    const maple = getShaftVibrationProfile('classic_maple');
+    const ash = getShaftVibrationProfile('master_ebony_ash');
+    const ld = getShaftVibrationProfile('pro_ld_maple');
+    const carbon = getShaftVibrationProfile('carbon_revo');
+
+    expect(maple.freqHz).toBe(45);
+    expect(ash.freqHz).toBe(48);
+    expect(ld.freqHz).toBe(54);
+    expect(carbon.freqHz).toBe(68);
+    expect(carbon.ampScale).toBeLessThan(ld.ampScale);
+    expect(ld.ampScale).toBeLessThan(maple.ampScale);
+  });
+
+  it('applies +/-1.1 mm stance breathing strictly to camera.position.y, freezes on Shift, and keeps pre-contact FOV untouched', () => {
+    const spec = TABLE_SPECS.chinese8;
+    const cue = createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -0.6, z: 0, radius: spec.ballRadius });
+    const cam = new THREE.PerspectiveCamera(42, 16 / 9, 0.03, 40);
+    const rig = new CameraRig();
+    const aimYaw = 0.314159;
+
+    rig.snapToAim(cue, aimYaw, spec);
+    rig.update(0.016, cam, spec, cue, aimYaw, { enabled: true, canBreathe: false });
+    const frozenY = cam.position.y;
+    const frozenX = cam.position.x;
+    const frozenZ = cam.position.z;
+    expect(cam.fov).toBeCloseTo(42, 5);
+
+    // Idle breathing modulates Y within +/-1.1 mm while X/Z and FOV stay 100% locked
+    rig.update(1.08, cam, spec, cue, aimYaw, { enabled: true, canBreathe: true });
+    expect(cam.position.x).toBeCloseTo(frozenX, 7);
+    expect(cam.position.z).toBeCloseTo(frozenZ, 7);
+    expect(Math.abs(cam.position.y - frozenY)).toBeGreaterThan(0.0005);
+    expect(Math.abs(cam.position.y - frozenY)).toBeLessThanOrEqual(0.00115);
+    expect(cam.fov).toBeCloseTo(42, 5);
+
+    // Holding Shift freezes breathing back to exact eye height
+    rig.update(0.5, cam, spec, cue, aimYaw, { enabled: true, canBreathe: false });
+    expect(cam.position.y).toBeCloseTo(frozenY, 7);
+
+    // Post-contact strike impulse triggers strictly after triggerStrikeImpulse(speed)
+    rig.triggerStrikeImpulse(7.8);
+    rig.update(0.016, cam, spec, cue, aimYaw, { enabled: true, canBreathe: false });
+    expect(cam.fov).toBeGreaterThan(42.1);
+  });
+
+  it('separates sliding Cloth Skid from pure Roll, folds >10 break clacks into Cluster Crack, and scales Venue IR taps', () => {
+    const R = TABLE_SPECS.nineBall.ballRadius;
+    const slidingBall = createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: 0.4, z: 0, radius: R });
+    slidingBall.vx = 3.2;
+    slidingBall.wz = 18; // strong backspin -> high contact-point slip
+
+    const rollingBall = createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xf4c542, x: -0.5, z: 0, radius: R });
+    rollingBall.vx = 1.6;
+    rollingBall.wz = -1.6 / R; // exact pure roll: vx + wz*R === 0
+
+    const mSlide = computeTableMotionMetrics([slidingBall]);
+    expect(mSlide.slipEnergy).toBeGreaterThan(2.5);
+    expect(mSlide.rollEnergy).toBe(0);
+
+    const mRoll = computeTableMotionMetrics([rollingBall]);
+    expect(mRoll.slipEnergy).toBe(0);
+    expect(mRoll.rollEnergy).toBeCloseTo(1.6, 5);
+
+    // 15 simultaneous break ball_ball impacts -> top 10 full voices + 5 folded into Cluster Crack
+    const pairMap = new Map<string, number>();
+    const breakImpacts = Array.from({ length: 15 }, (_, idx) => ({
+      type: 'ball_ball' as const,
+      time: 0.12,
+      ballA: idx,
+      ballB: idx + 1,
+      speed: 1.0 + idx * 0.4,
+      x: 0.6,
+      z: 0,
+    }));
+    const voicePlan = planImpactVoices(breakImpacts, pairMap, 100, 10);
+    expect(voicePlan.render).toHaveLength(10);
+    expect(voicePlan.render[0].speed).toBeCloseTo(6.6, 5); // sorted descending
+    expect(voicePlan.clusterCount).toBe(5);
+    expect(voicePlan.clusterEnergy).toBeGreaterThan(8);
+
+    // Venue room IR taps scale monotonically from Timber Studio up to Crucible Arena
+    const studio = SoundEngine.getVenueAudioProfile('timber_studio');
+    const crucible = SoundEngine.getVenueAudioProfile('crucible_arena');
+    expect(crucible.irDur).toBeGreaterThan(studio.irDur * 3);
+    expect(crucible.tapsL[0]).toBeGreaterThan(studio.tapsL[0]);
   });
 });

@@ -15,6 +15,7 @@ import type {
   PlayerStats,
   ReplayCameraMode,
   SessionKind,
+  ShotEvents,
   TableSpec,
   TurnDecision,
   VenueId,
@@ -66,6 +67,7 @@ import { SnookerEngine } from './rules/SnookerEngine';
 import { placeCueBall, type RuleEngine } from './rules/RuleEngine';
 import { AIPlayer } from './ai/AIPlayer';
 import { LoungeScene } from './render/LoungeScene';
+import { getShaftVibrationProfile } from './render/CueStickMesh';
 import { CameraRig } from './render/CameraRig';
 import { AimAssistOverlay } from './render/AimAssistOverlay';
 import { SoundEngine } from './audio/SoundEngine';
@@ -107,7 +109,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   aimAssist: 'full',
   sensitivity: 1.0,
   soundEnabled: true,
-  ambienceEnabled: false,
+  ambienceEnabled: true,
   roomPresenceEnabled: true,
   cameraPresenceEnabled: true,
   language: 'zh',
@@ -160,7 +162,13 @@ export class GameApp {
     tipX: number;
     tipY: number;
     maxFollowMeters: number;
+    flexAmpM: number;
+    flexFreqHz: number;
+    flexDecay: number;
   } | null = null;
+  /** Remaining post-shot settle beat (s); < 0 when inactive */
+  private settleRemainingSec = -1;
+  private lastTintedChalk = -1;
 
   // M2 Cue Kit, Chalk Wear, Stroke Straightness Telemetry, Sighting & Deterministic Replay
   private activeCue: CueType = 'play_cue';
@@ -424,7 +432,10 @@ export class GameApp {
       onToggleLayoutEdit: () => this.toggleLayoutEdit(),
       onUndoShot: () => this.undoPracticeShot(),
       onCanvasClick: (ndcX, ndcY) => this.handleCanvasClick(ndcX, ndcY),
+      onSkipSettle: () => this.skipSettleBeat(),
     });
+    this.lounge.scene.add(this.lounge.cueStick.chalkMistMesh);
+    this.sound.setRoomPresenceEnabled(this.settings.roomPresenceEnabled);
     window.addEventListener('resize', () => {
       this.lounge.resize(window.innerWidth, window.innerHeight);
     });
@@ -683,6 +694,7 @@ export class GameApp {
     this.sound.setVenue(targetVenue);
     this.sound.setEnabled(this.settings.soundEnabled);
     this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
+    this.sound.setRoomPresenceEnabled(this.settings.roomPresenceEnabled);
     this.shotClock.enabled = this.sessionKind === 'match' && this.settings.shotClockEnabled;
     this.saveSettings();
     this.syncCueStickVisual();
@@ -1070,6 +1082,10 @@ export class GameApp {
 
   private undoPracticeShot(): void {
     if (this.sessionKind === 'match') return;
+    if (this.phase === 'SIMULATING' && this.settleRemainingSec >= 0) {
+      this.settleRemainingSec = -1;
+      this.finishShotSimulation();
+    }
     if (this.phase === 'SIMULATING' || this.phase === 'REPLAYING' || this.phase === 'MENU' || this.phase === 'LOBBY') return;
     const snap = this.practiceManager.popUndo();
     if (!snap) return;
@@ -1583,9 +1599,12 @@ export class GameApp {
       }
     }
 
+    // 3-stage 0.62 s Follow-Through with material-scaled transverse shaft flex
+    const flexProfile = getShaftVibrationProfile(activeModelForShot);
+    const tipSign = tipX === 0 ? 1 : Math.sign(tipX);
     this.cueFollowThrough = {
       elapsed: 0,
-      duration: 0.28,
+      duration: 0.62,
       ballX: strikeBallX,
       ballY: strikeBallY,
       ballZ: strikeBallZ,
@@ -1593,10 +1612,32 @@ export class GameApp {
       elev: physicalElev,
       tipX,
       tipY,
-      maxFollowMeters: Math.min(0.16, 0.04 + speed * 0.014),
+      maxFollowMeters: Math.min(0.22, 0.065 + speed * 0.017),
+      flexAmpM:
+        0.0026 * flexProfile.ampScale * (speed / 6.5) * tipSign * Math.max(0.15, Math.hypot(tipX, tipY)),
+      flexFreqHz: flexProfile.freqHz,
+      flexDecay: flexProfile.decay,
     };
 
-    this.sound.playImpacts(this.world.getShotEvents().impacts, this.world.spec.halfL);
+    const shotEv = this.world.getShotEvents();
+    const fxDir = Math.cos(yaw);
+    const fzDir = Math.sin(yaw);
+    const R = this.world.spec.ballRadius;
+    this.lounge.cueStick.spawnChalkMist({
+      x: strikeBallX - fxDir * R,
+      y: strikeBallY + tipY * R,
+      z: strikeBallZ - fzDir * R,
+      yaw,
+      speed,
+      tipX,
+      tipY,
+      miscue: shotEv.miscue,
+      chalkLevel: this.chalkLevel,
+    });
+    this.cameraRig.triggerStrikeImpulse(speed);
+    this.sound.hushApplause();
+
+    this.sound.playImpacts(shotEv.impacts, this.world.spec.halfL);
     this.phase = 'SIMULATING';
     this.simTimeElapsed = 0;
     this.physicsAccum = 0;
@@ -1604,7 +1645,60 @@ export class GameApp {
     this.aimAssist.setVisible(false);
     this.cameraRig.holdCurrentStanceAfterStrike();
   }
+  private settleBeatDurationSec(): number {
+    if (this.sessionKind !== 'match') return 0.25;
+    return this.world.getShotEvents().pottedBalls.length > 0 ? 0.6 : 0.45;
+  }
+
+  /** Zero-latency interrupt: any mouse/keyboard action skips the remaining settle beat. */
+  private skipSettleBeat(): boolean {
+    if (this.phase !== 'SIMULATING' || this.settleRemainingSec < 0) return false;
+    this.settleRemainingSec = -1;
+    this.finishShotSimulation();
+    return true;
+  }
+
+  /**
+   * Strict Snooker etiquette: polite Crucible applause only in matches, never on fouls, for
+   * clean non-rattled long pots (>= 2.4 m), frame-winning pots, or 50+/100+ break milestones.
+   */
+  private maybeTriggerCrucibleApplause(
+    events: ShotEvents,
+    decision: TurnDecision,
+    shooter: number,
+    prevBreak: number,
+    nextBreak: number
+  ): void {
+    if (this.getEffectiveVenueId() !== 'crucible_arena' || this.sessionKind !== 'match') return;
+    if (decision.foul || events.pottedBalls.length === 0) return;
+
+    let applaud = false;
+    let intensity = 0.7;
+    if (decision.frameOver && decision.winner === shooter) {
+      applaud = true;
+      intensity = 1.0;
+    } else if ((prevBreak < 50 && nextBreak >= 50) || (prevBreak < 100 && nextBreak >= 100)) {
+      applaud = true;
+      intensity = nextBreak >= 100 ? 1.0 : 0.85;
+    } else if (this.lastShotRecord && events.firstContactCuePos && events.firstContactBallId !== null) {
+      const potted = events.pottedBalls.find((p) => p.ballId === events.firstContactBallId);
+      const cue0 = this.lastShotRecord.initialBalls.find((b) => b.id === 0);
+      if (potted && cue0) {
+        const rattled = events.impacts.some(
+          (imp) => imp.type === 'pocket' && imp.ballA === potted.ballId && imp.jawRattled
+        );
+        const pk = this.world.spec.pockets[potted.pocketIndex];
+        const travel =
+          Math.hypot(events.firstContactCuePos.x - cue0.x, events.firstContactCuePos.z - cue0.z) +
+          (pk ? Math.hypot(pk.dropX - events.firstContactCuePos.x, pk.dropZ - events.firstContactCuePos.z) : 0);
+        applaud = !rattled && travel >= 2.4;
+      }
+    }
+    if (applaud) this.sound.playApplause(intensity);
+  }
+
   private finishShotSimulation(): void {
+    this.settleRemainingSec = -1;
     const events = this.world.getShotEvents();
     // Update replay target pocket if an actual object ball was potted!
     if (this.lastShotRecord && events.pottedBalls.length > 0) {
@@ -1712,6 +1806,7 @@ export class GameApp {
     }
 
     const hudBefore = this.engine.getHudState(this.world.balls);
+    const prevBreak = hudBefore.players[shooter]?.currentBreak ?? 0;
     const decision = this.engine.evaluateShot(
       events,
       this.world.balls,
@@ -1728,6 +1823,13 @@ export class GameApp {
 
     // Update highest Snooker break stat
     const hudAfter = this.engine.getHudState(this.world.balls);
+    this.maybeTriggerCrucibleApplause(
+      events,
+      decision,
+      shooter,
+      prevBreak,
+      hudAfter.players[shooter]?.currentBreak ?? 0
+    );
     if (this.settings.mode === 'snooker') {
       const p0High = hudAfter.players[0].highestBreak ?? 0;
       if (p0High > this.stats.highestSnookerBreak) {
@@ -2087,41 +2189,69 @@ export class GameApp {
       }
     }
 
+    if (this.controller.state.isStroking || this.controller.state.isCharging) {
+      this.sound.hushApplause();
+    }
+    this.sound.updateAmbience(dt);
+
     if (this.phase === 'REPLAYING' && this.replayWorld) {
-      this.sound.stopRollingSound();
       if (!this.replayPaused) {
         const rate = this.replayRates[this.replayRateIdx];
         this.replayAccum += dt * rate;
         this.replayElapsed += dt * rate;
+        const replayImpacts: ImpactEvent[] = [];
         let steps = 0;
         while (this.replayAccum >= FIXED_DT && steps < 16) {
-          this.replayWorld.step(FIXED_DT);
+          replayImpacts.push(...this.replayWorld.step(FIXED_DT));
           this.replayAccum -= FIXED_DT;
           steps++;
         }
+        if (this.settings.soundEnabled) {
+          if (replayImpacts.length > 0) {
+            this.sound.playImpacts(replayImpacts, this.replayWorld.spec.halfL, rate);
+          }
+          this.sound.updateRollingSound(this.replayWorld.balls, this.replayWorld.spec.halfL, rate);
+        }
         if ((this.replayElapsed > 0.25 && this.replayWorld.isAtRest()) || this.replayElapsed > 10) {
+          this.sound.stopRollingSound();
           this.startReplayPass(); // Seamless loop until user exits!
         }
+      } else {
+        this.sound.stopRollingSound();
       }
       this.lounge.syncBalls(this.replayWorld.balls, this.replayWorld.spec);
     } else if (this.phase === 'SIMULATING') {
-      this.physicsAccum += dt;
-      this.simTimeElapsed += dt;
-      const impacts: ImpactEvent[] = [];
-      let steps = 0;
-      while (this.physicsAccum >= FIXED_DT && steps < 16) {
-        impacts.push(...this.world.step(FIXED_DT));
-        this.physicsAccum -= FIXED_DT;
-        steps++;
-      }
-      if (impacts.length > 0) {
-        this.sound.playImpacts(impacts, this.world.spec.halfL);
-      }
-      this.sound.updateRollingSound(this.world.balls);
+      if (this.settleRemainingSec >= 0) {
+        // Post-shot settle beat: shot breathes before snapping camera/HUD to the next turn
+        this.settleRemainingSec -= dt;
+        if (this.settleRemainingSec <= 0) {
+          this.finishShotSimulation();
+        }
+      } else {
+        this.physicsAccum += dt;
+        this.simTimeElapsed += dt;
+        const impacts: ImpactEvent[] = [];
+        let steps = 0;
+        while (this.physicsAccum >= FIXED_DT && steps < 16) {
+          impacts.push(...this.world.step(FIXED_DT));
+          this.physicsAccum -= FIXED_DT;
+          steps++;
+        }
+        if (impacts.length > 0) {
+          this.sound.playImpacts(impacts, this.world.spec.halfL);
+          for (const imp of impacts) {
+            if (imp.type === 'ball_ball' && imp.speed > 5.5) {
+              this.cameraRig.triggerRackSmashImpulse(imp.speed);
+              break;
+            }
+          }
+        }
+        this.sound.updateRollingSound(this.world.balls, this.world.spec.halfL);
 
-      if ((this.simTimeElapsed > 0.12 && this.world.isAtRest()) || this.simTimeElapsed > 18) {
-        this.sound.stopRollingSound();
-        this.finishShotSimulation();
+        if ((this.simTimeElapsed > 0.12 && this.world.isAtRest()) || this.simTimeElapsed > 18) {
+          this.sound.stopRollingSound();
+          this.settleRemainingSec = this.settleBeatDurationSec();
+        }
       }
       this.lounge.syncBalls(this.world.balls, this.world.spec);
     } else {
@@ -2154,6 +2284,12 @@ export class GameApp {
       this.controller.state.elevationBlockedBy = 'none';
     }
 
+    if (this.chalkLevel !== this.lastTintedChalk) {
+      this.lastTintedChalk = this.chalkLevel;
+      this.lounge.cueStick.setChalkLevel(this.chalkLevel);
+    }
+    this.lounge.cueStick.updateChalkMist(dt, this.lounge.camera);
+
     if (this.phase === 'SIMULATING' && this.cueFollowThrough) {
       this.cueFollowThrough.elapsed += dt;
       const ft = this.cueFollowThrough;
@@ -2172,9 +2308,22 @@ export class GameApp {
           pullback: 0,
         });
       } else {
-        // Smooth physical forward follow-through past struck cue-ball position
-        const t = ft.elapsed / ft.duration;
-        const drive = t < 0.35 ? 1 - Math.pow(1 - t / 0.35, 3) : 1 - ((t - 0.35) / 0.65) * 0.25;
+        // Drive (cubic ease-out) -> Dwell (1.0 -> 0.92) -> Graceful Withdrawal with alpha = 1 - w^1.5
+        const u = ft.elapsed / ft.duration;
+        let follow: number;
+        let opacity = 1;
+        if (u < 0.28) {
+          follow = 1 - Math.pow(1 - u / 0.28, 3);
+        } else if (u < 0.56) {
+          follow = 1 - 0.08 * ((u - 0.28) / 0.28);
+        } else {
+          const w = (u - 0.56) / 0.44;
+          const ease = w * w * (3 - 2 * w);
+          follow = 0.92 * (1 - ease) - 0.35 * ease;
+          opacity = 1 - Math.pow(w, 1.5);
+        }
+        const flexOffsetMeters =
+          ft.flexAmpM * Math.exp(-ft.flexDecay * ft.elapsed) * Math.sin(2 * Math.PI * ft.flexFreqHz * ft.elapsed);
         this.lounge.cueStick.updatePose({
           visible: true,
           ballX: ft.ballX,
@@ -2185,7 +2334,9 @@ export class GameApp {
           elevationDeg: ft.elev,
           tipX: ft.tipX,
           tipY: ft.tipY,
-          pullback: -ft.maxFollowMeters * drive,
+          pullback: -ft.maxFollowMeters * follow,
+          opacity,
+          flexOffsetMeters,
         });
       }
     } else if (cue) {
@@ -2284,7 +2435,14 @@ export class GameApp {
       this.manualPocketCall ?? this.predictedPocketCall
     );
 
-    this.cameraRig.update(dt, this.lounge.camera, this.world.spec, cue, this.controller.state.yaw);
+    this.cameraRig.update(dt, this.lounge.camera, this.world.spec, cue, this.controller.state.yaw, {
+      enabled: this.settings.cameraPresenceEnabled,
+      canBreathe:
+        this.phase === 'AIMING' &&
+        !this.controller.state.shiftHeld &&
+        !this.controller.state.isStroking &&
+        !this.controller.state.isCharging,
+    });
     this.lounge.render();
 
     // Sync lightweight HUD updates (skipped while hidden in LOBBY)

@@ -43,6 +43,59 @@ export function speedToPowerNorm(speed: number): number {
 
 export const MAX_BACKSWING_METERS = 0.42;
 
+/**
+ * 1-Euro Adaptive Low-Pass Filter (Casiez et al., CHI 2012):
+ * Suppresses slow hand micro-jitter while keeping < 4.5 ms phase lag on fast forward strokes.
+ */
+export class OneEuroFilter1D {
+  private readonly minCutoffHz: number;
+  private readonly beta: number;
+  private readonly dCutoffHz: number;
+  private xPrev = 0;
+  private dxPrev = 0;
+  private tPrevSec = -1;
+
+  constructor(minCutoffHz = 1.2, beta = 18.0, dCutoffHz = 4.0) {
+    this.minCutoffHz = minCutoffHz;
+    this.beta = beta;
+    this.dCutoffHz = dCutoffHz;
+  }
+
+  public reset(initialValue = 0): void {
+    this.xPrev = initialValue;
+    this.dxPrev = 0;
+    this.tPrevSec = -1;
+  }
+
+  private alpha(dtSec: number, cutoffHz: number): number {
+    const tau = 1 / (2 * Math.PI * cutoffHz);
+    return 1 / (1 + tau / Math.max(0.0005, dtSec));
+  }
+
+  public filter(value: number, tMs: number): number {
+    const tSec = tMs * 0.001;
+    if (this.tPrevSec < 0) {
+      this.xPrev = value;
+      this.dxPrev = 0;
+      this.tPrevSec = tSec;
+      return value;
+    }
+    const dt = Math.max(0.0005, Math.min(0.08, tSec - this.tPrevSec));
+    this.tPrevSec = tSec;
+
+    const dx = (value - this.xPrev) / dt;
+    const aD = this.alpha(dt, this.dCutoffHz);
+    const edx = aD * dx + (1 - aD) * this.dxPrev;
+    this.dxPrev = edx;
+
+    const cutoff = this.minCutoffHz + this.beta * Math.abs(edx);
+    const aX = this.alpha(dt, cutoff);
+    const xHat = aX * value + (1 - aX) * this.xPrev;
+    this.xPrev = xHat;
+    return xHat;
+  }
+}
+
 export interface StrokeSample {
   t: number;
   /** Un-clamped cue tip distance behind cue ball in meters (>0 = backswing, <=0 = crossed contact) */
@@ -159,6 +212,7 @@ export interface CueControlState {
   lastStrikePowerNorm: number;
   isStroking: boolean;
   isCharging: boolean;
+  shiftHeld: boolean;
   pointerLocked: boolean;
 }
 
@@ -211,6 +265,7 @@ export interface CueControllerCallbacks {
   onToggleLayoutEdit: () => void;
   onUndoShot: () => void;
   onCanvasClick: (ndcX: number, ndcY: number) => void;
+  onSkipSettle?: () => boolean;
 }
 
 export class CueController {
@@ -227,6 +282,7 @@ export class CueController {
     lastStrikePowerNorm: DEFAULT_NORMAL_POWER,
     isStroking: false,
     isCharging: false,
+    shiftHeld: false,
     pointerLocked: false,
   };
   private readonly canvas: HTMLCanvasElement;
@@ -239,14 +295,18 @@ export class CueController {
   private lastPointerY = 0;
   private hasPointerPos = false;
   private aimKeyHoldSec = 0;
-  // VP4 push-pull stroke tracking (1:1 physical cue displacement + isolated forward-delivery velocity window)
+  // VP4 push-pull stroke tracking (1-Euro filtered raw stroke + lambda=42 wrist-damped contact alignment)
+  private readonly strokeFilter = new OneEuroFilter1D(1.2, 18.0, 4.0);
+  private rawStrokePosMeters = 0;
   private strokePosMeters = 0;
+  private dampedStrokePosMeters = 0;
   private swingPeakBackMeters = 0;
   private strokeWasMovingForward = false;
   private strokeForwardPx = 0;
   private strokeLateralPx = 0;
   private forwardSamples: StrokeSample[] = [];
   private lastStrokeEventMs = 0;
+  private pendingStrikeReady = false;
   // Suppresses residual follow-through mouse movement from jerking the camera right after a strike
   private postStrikeLookLockUntilMs = 0;
   private strokeFollowThroughHeld = false;
@@ -351,10 +411,14 @@ export class CueController {
     this.state.isCharging = false;
     this.state.pullbackMeters = 0;
     this.state.chargeRatio = 0;
+    this.rawStrokePosMeters = 0;
     this.strokePosMeters = 0;
+    this.dampedStrokePosMeters = 0;
     this.swingPeakBackMeters = 0;
     this.strokeWasMovingForward = false;
     this.forwardSamples.length = 0;
+    this.pendingStrikeReady = false;
+    this.strokeFilter.reset(0);
   }
   public triggerChargeShot(powerNorm?: number): void {
     const p = powerNorm ?? this.state.powerLimit;
@@ -381,14 +445,62 @@ export class CueController {
     }
   }
 
+  private fireAlignedVP4Strike(nowMs: number): void {
+    const strokeVelScale = 0.78;
+    const forwardVelMps = estimateForwardStrokeVelocity(this.forwardSamples) * strokeVelScale;
+    const strikeSpeed = computeVP4StrokeSpeed(
+      this.swingPeakBackMeters,
+      forwardVelMps,
+      this.state.powerLimit
+    );
+
+    if (strikeSpeed > 0) {
+      const straightness = evaluateStrokeStraightness(
+        this.strokeLateralPx,
+        this.strokeForwardPx,
+        this.cb.getStrokeStraightnessMode()
+      );
+      const finalYaw = this.state.yaw + straightness.yawErrorRad;
+      const finalTipX = Math.max(-0.84, Math.min(0.84, this.state.tipX + straightness.tipXError));
+      const deliveredNorm = speedToPowerNorm(strikeSpeed);
+      this.cancelStroke();
+      this.state.lastStrikePowerNorm = deliveredNorm;
+      this.postStrikeLookLockUntilMs = nowMs + 280;
+      this.strokeFollowThroughHeld = this.leftMouseDown || this.keys.has('KeyS');
+      this.cb.onStrike(
+        strikeSpeed,
+        finalYaw,
+        this.state.elevationDeg,
+        finalTipX,
+        this.state.tipY,
+        straightness
+      );
+    } else {
+      // Gentle slow return cancels cleanly so player can re-address or feather again
+      this.rawStrokePosMeters = 0;
+      this.strokePosMeters = 0;
+      this.dampedStrokePosMeters = 0;
+      this.swingPeakBackMeters = 0;
+      this.strokeWasMovingForward = false;
+      this.strokeForwardPx = 0;
+      this.strokeLateralPx = 0;
+      this.forwardSamples.length = 0;
+      this.pendingStrikeReady = false;
+      this.strokeFilter.reset(0);
+      this.state.pullbackMeters = 0;
+      this.state.chargeRatio = 0;
+    }
+  }
+
   public update(dt: number): void {
+    this.state.shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     if (!this.cb.canInteract() || this.cb.isLayoutEditing()) {
       this.aimKeyHoldSec = 0;
       return;
     }
     // Keyboard fine aiming with progressive tap-to-hold ramp + microscopic Shift micro-aim
     const sens = this.cb.getSensitivity();
-    const isFine = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const isFine = this.state.shiftHeld;
     const isFast = this.keys.has('AltLeft') || this.keys.has('AltRight');
     const mod: AimSpeedModifier = isFine ? 'fine' : isFast ? 'fast' : 'normal';
     const turningLeft = this.keys.has('ArrowLeft') || this.keys.has('KeyA');
@@ -418,10 +530,22 @@ export class CueController {
         this.chargeDir = 1;
       }
       this.state.pullbackMeters = this.state.chargeRatio * 0.32;
+    } else if (this.state.isStroking && this.cb.getStrokeMode() === 'vp4_stroke') {
+      // Wrist spring inertia (lambda = 42) + exact contact-frame alignment at dampedPos <= 0
+      const prevDamped = this.dampedStrokePosMeters;
+      const k = 1 - Math.exp(-42 * Math.min(0.05, dt));
+      const targetPos = this.pendingStrikeReady ? Math.min(-0.008, this.strokePosMeters) : this.strokePosMeters;
+      const nextDamped = prevDamped + (targetPos - prevDamped) * k;
+      this.dampedStrokePosMeters = nextDamped;
+      this.state.pullbackMeters = Math.max(0, nextDamped);
+
+      if ((prevDamped > 0 && nextDamped <= 0.0008) || (this.pendingStrikeReady && nextDamped <= 0.0015)) {
+        this.fireAlignedVP4Strike(performance.now());
+      }
     }
   }
 
-  private handleRawDelta(dx: number, dy: number): void {
+  private handleRawDelta(dx: number, dy: number, eventTimeMs?: number): void {
     if (this.cb.isBallInHand()) return;
 
     const sens = this.cb.getSensitivity();
@@ -441,7 +565,7 @@ export class CueController {
       return;
     }
 
-    const now = performance.now();
+    const now = eventTimeMs !== undefined && eventTimeMs > 0 ? eventTimeMs : performance.now();
 
     // 1. Spin adjustment (hold E + drag) — aim & camera stay locked
     if (this.keys.has('KeyE')) {
@@ -460,18 +584,22 @@ export class CueController {
       return;
     }
 
-    // 4. VP4 Push-Pull Stroke active: responsive 1:1 cue pullback + pause-immune forward-only velocity
+    // 4. VP4 Push-Pull Stroke active: 1-Euro filtered stroke + lambda=42 wrist damping aligned at pos = 0
     if (this.state.isStroking && this.cb.getStrokeMode() === 'vp4_stroke') {
-      const prevPos = this.strokePosMeters;
-      // Responsive vertical mapping (~45px = 10cm, ~190px = full 42cm backswing) for both mouse & trackpad
+      const prevFiltered = this.strokePosMeters;
       const metersPerPx = 0.0022 * (0.72 + sens * 0.28);
       const strokeVelScale = 0.78;
-      const deltaMeters = dy * metersPerPx;
-      const rawNextPos = prevPos + deltaMeters;
-      this.strokePosMeters = Math.max(-0.025, Math.min(MAX_BACKSWING_METERS, rawNextPos));
+      this.rawStrokePosMeters = Math.max(
+        -0.06,
+        Math.min(MAX_BACKSWING_METERS, this.rawStrokePosMeters + dy * metersPerPx)
+      );
+      const filteredNextPos = this.strokeFilter.filter(this.rawStrokePosMeters, now);
+      const deltaMeters = filteredNextPos - prevFiltered;
+      this.strokePosMeters = Math.max(-0.045, Math.min(MAX_BACKSWING_METERS, filteredNextPos));
 
       // Support natural practice feathering: pulling back resets forward delivery & straightness trackers
-      if (deltaMeters > 0.0003) {
+      if (deltaMeters > 0.00025) {
+        this.pendingStrikeReady = false;
         if (this.strokeWasMovingForward) {
           this.swingPeakBackMeters = this.strokePosMeters;
           this.strokeWasMovingForward = false;
@@ -481,38 +609,40 @@ export class CueController {
         this.strokeForwardPx = 0;
         this.strokeLateralPx = 0;
         this.forwardSamples.length = 0;
-      } else if (deltaMeters < -0.0003) {
+      } else if (deltaMeters < -0.00025) {
         if (!this.strokeWasMovingForward) {
-          // Ignore tiny 1-2px upward hand jitter during backswing unless crossing zero or moving >4mm forward
-          if (rawNextPos <= 0 || this.swingPeakBackMeters - rawNextPos >= 0.004) {
+          if (filteredNextPos <= 0 || this.swingPeakBackMeters - filteredNextPos >= 0.004) {
             this.strokeWasMovingForward = true;
-            // Exclude any pause at the top of the backswing from forward stroke duration
             const gapMs = now - this.lastStrokeEventMs;
             const t0 = gapMs > 0 && gapMs <= 24 ? this.lastStrokeEventMs : now - 14;
-            this.forwardSamples = [{ t: t0, pos: prevPos }];
+            this.forwardSamples = [{ t: t0, pos: prevFiltered }];
           }
         }
         if (this.strokeWasMovingForward) {
-          this.forwardSamples.push({ t: now, pos: rawNextPos });
+          this.forwardSamples.push({ t: now, pos: filteredNextPos });
           const cutoff = now - 80;
           while (this.forwardSamples.length > 2 && this.forwardSamples[0].t < cutoff) {
             this.forwardSamples.shift();
           }
-          // Accumulate lateral vs forward drift strictly during final forward delivery
           this.strokeForwardPx += Math.max(0, -dy);
           this.strokeLateralPx += dx;
         }
       }
       this.lastStrokeEventMs = now;
 
-      this.state.pullbackMeters = Math.max(0, this.strokePosMeters);
+      // Advance wrist damper immediately along coalesced sub-events so fast strokes cross 0 on the exact frame
+      const prevDamped = this.dampedStrokePosMeters;
+      const subStepK = 1 - Math.exp(-42 * 0.008);
+      this.dampedStrokePosMeters =
+        prevDamped + (this.strokePosMeters - prevDamped) * subStepK;
+      this.state.pullbackMeters = Math.max(0, this.dampedStrokePosMeters);
+
       if (this.strokeWasMovingForward && this.forwardSamples.length >= 2) {
         const liveVel = estimateForwardStrokeVelocity(this.forwardSamples) * strokeVelScale;
         const liveSpeed = computeVP4StrokeSpeed(this.swingPeakBackMeters, liveVel, this.state.powerLimit);
         this.state.chargeRatio =
           liveSpeed > 0 ? Math.min(this.state.powerLimit, speedToPowerNorm(liveSpeed)) : 0;
       } else {
-        // During backswing, display expected power for a natural rhythmic forward push from this pullback
         const expectedVel = 0.4 + this.state.pullbackMeters * 6.8;
         const expectedSpeed = computeVP4StrokeSpeed(
           this.state.pullbackMeters,
@@ -523,47 +653,11 @@ export class CueController {
           expectedSpeed > 0 ? Math.min(this.state.powerLimit, speedToPowerNorm(expectedSpeed)) : 0;
       }
 
-      // Contact trigger when un-clamped cue tip crosses zero forward into the cue ball
-      if (prevPos > 0 && rawNextPos <= 0) {
-        const forwardVelMps = estimateForwardStrokeVelocity(this.forwardSamples) * strokeVelScale;
-        const strikeSpeed = computeVP4StrokeSpeed(
-          this.swingPeakBackMeters,
-          forwardVelMps,
-          this.state.powerLimit
-        );
-
-        if (strikeSpeed > 0) {
-          const straightness = evaluateStrokeStraightness(
-            this.strokeLateralPx,
-            this.strokeForwardPx,
-            this.cb.getStrokeStraightnessMode()
-          );
-          const finalYaw = this.state.yaw + straightness.yawErrorRad;
-          const finalTipX = Math.max(-0.84, Math.min(0.84, this.state.tipX + straightness.tipXError));
-          const deliveredNorm = speedToPowerNorm(strikeSpeed);
-          this.cancelStroke();
-          this.state.lastStrikePowerNorm = deliveredNorm;
-          this.postStrikeLookLockUntilMs = now + 280;
-          this.strokeFollowThroughHeld = this.leftMouseDown || this.keys.has('KeyS');
-          this.cb.onStrike(
-            strikeSpeed,
-            finalYaw,
-            this.state.elevationDeg,
-            finalTipX,
-            this.state.tipY,
-            straightness
-          );
-        } else {
-          // Gentle slow return cancels cleanly so you can re-address or feather again
-          this.strokePosMeters = 0;
-          this.swingPeakBackMeters = 0;
-          this.strokeWasMovingForward = false;
-          this.strokeForwardPx = 0;
-          this.strokeLateralPx = 0;
-          this.forwardSamples.length = 0;
-          this.state.pullbackMeters = 0;
-          this.state.chargeRatio = 0;
-        }
+      if (prevFiltered > 0 && filteredNextPos <= 0) {
+        this.pendingStrikeReady = true;
+      }
+      if ((prevDamped > 0 && this.dampedStrokePosMeters <= 0.0008) || (this.pendingStrikeReady && this.dampedStrokePosMeters <= 0.002)) {
+        this.fireAlignedVP4Strike(now);
       }
       return;
     }
@@ -588,12 +682,16 @@ export class CueController {
     const mode = this.cb.getStrokeMode();
     if (mode === 'vp4_stroke') {
       this.state.isStroking = true;
+      this.rawStrokePosMeters = 0;
       this.strokePosMeters = 0;
+      this.dampedStrokePosMeters = 0;
       this.swingPeakBackMeters = 0;
       this.strokeWasMovingForward = false;
       this.strokeForwardPx = 0;
       this.strokeLateralPx = 0;
       this.forwardSamples = [];
+      this.pendingStrikeReady = false;
+      this.strokeFilter.reset(0);
       this.lastStrokeEventMs = performance.now();
     } else {
       this.state.isCharging = true;
@@ -646,6 +744,9 @@ export class CueController {
       this.lastPointerY = e.clientY;
       this.hasPointerPos = true;
       this.cb.onUnlockAudio();
+
+      // Any mouse button skips the remaining post-shot settle beat (zero-latency interrupt)
+      this.cb.onSkipSettle?.();
 
       if (!this.cb.canInteract()) {
         // Allow clicking/dragging to look around freely after strike or during AI turn
@@ -710,41 +811,74 @@ export class CueController {
         }
       }
     });
-    window.addEventListener('mousemove', (e) => {
-      // Always track true pointer coordinates (even during LOBBY/MENU) so holding S/E/B after closing a modal never produces a stale-origin jump
-      const hadPointer = this.hasPointerPos;
-      const dx = hadPointer ? e.clientX - this.lastPointerX : 0;
-      const dy = hadPointer ? e.clientY - this.lastPointerY : 0;
-      this.lastPointerX = e.clientX;
-      this.lastPointerY = e.clientY;
-      this.hasPointerPos = true;
+    const handlePointerMoveEvent = (e: PointerEvent | MouseEvent): void => {
+      const coalesced: Array<PointerEvent | MouseEvent> =
+        'getCoalescedEvents' in e && typeof e.getCoalescedEvents === 'function'
+          ? (e.getCoalescedEvents() as PointerEvent[])
+          : [];
+      const events = coalesced.length > 0 ? coalesced : [e];
 
       if (this.cb.isLayoutEditing()) {
-        const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
+        const lastEv = events[events.length - 1];
+        this.lastPointerX = lastEv.clientX;
+        this.lastPointerY = lastEv.clientY;
+        this.hasPointerPos = true;
+        const { ndcX, ndcY } = this.clientToNdc(lastEv.clientX, lastEv.clientY);
         this.cb.onLayoutMouseMove(ndcX, ndcY);
         return;
       }
       if (this.cb.isBallInHand()) {
-        const { ndcX, ndcY } = this.clientToNdc(e.clientX, e.clientY);
+        const lastEv = events[events.length - 1];
+        this.lastPointerX = lastEv.clientX;
+        this.lastPointerY = lastEv.clientY;
+        this.hasPointerPos = true;
+        const { ndcX, ndcY } = this.clientToNdc(lastEv.clientX, lastEv.clientY);
         this.cb.onBallInHandMove(ndcX, ndcY);
         return;
       }
-      if (!this.cb.canInteract() && !this.cb.canLookAround()) return;
 
       // In native macOS host when locked, deltas come via __vpNativeMouseDelta
       if (this.isNativeMacHost() && this.state.pointerLocked) {
+        const lastEv = events[events.length - 1];
+        this.lastPointerX = lastEv.clientX;
+        this.lastPointerY = lastEv.clientY;
+        this.hasPointerPos = true;
         return;
       }
 
-      if (this.state.pointerLocked) {
-        this.handleRawDelta(e.movementX, e.movementY);
-      } else if (
-        hadPointer &&
-        (this.leftMouseDown || this.rightMouseDown || this.keys.has('KeyS') || this.keys.has('KeyE') || this.keys.has('KeyB'))
-      ) {
-        this.handleRawDelta(dx, dy);
+      const canAct = this.cb.canInteract() || this.cb.canLookAround();
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        const hadPointer = this.hasPointerPos;
+        const dx = hadPointer ? ev.clientX - this.lastPointerX : 0;
+        const dy = hadPointer ? ev.clientY - this.lastPointerY : 0;
+        this.lastPointerX = ev.clientX;
+        this.lastPointerY = ev.clientY;
+        this.hasPointerPos = true;
+
+        if (!canAct) continue;
+        const tMs = typeof ev.timeStamp === 'number' && ev.timeStamp > 0 ? ev.timeStamp : performance.now();
+
+        if (this.state.pointerLocked) {
+          if (ev.movementX !== 0 || ev.movementY !== 0) {
+            this.handleRawDelta(ev.movementX, ev.movementY, tMs);
+          }
+        } else if (
+          hadPointer &&
+          (this.leftMouseDown ||
+            this.rightMouseDown ||
+            this.keys.has('KeyS') ||
+            this.keys.has('KeyE') ||
+            this.keys.has('KeyB'))
+        ) {
+          this.handleRawDelta(dx, dy, tMs);
+        }
       }
-    });
+    };
+
+    const moveEventName =
+      typeof globalThis.PointerEvent !== 'undefined' ? 'pointermove' : 'mousemove';
+    window.addEventListener(moveEventName, handlePointerMoveEvent as EventListener);
 
     // Native macOS scrollWheel & trackpad pinch-to-zoom bridge
     window.__vpNativeZoomDelta = (delta: number) => {
@@ -868,6 +1002,16 @@ export class CueController {
         return;
       }
       this.keys.add(e.code);
+      this.state.shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+
+      if (
+        e.code !== 'ShiftLeft' &&
+        e.code !== 'ShiftRight' &&
+        e.code !== 'AltLeft' &&
+        e.code !== 'AltRight'
+      ) {
+        this.cb.onSkipSettle?.();
+      }
 
       if (e.code === 'Escape') {
         e.preventDefault();
@@ -1016,6 +1160,7 @@ export class CueController {
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+      this.state.shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
       if (e.code === 'KeyG' && this.sightingPressed) {
         this.sightingPressed = false;
         const heldMs = performance.now() - this.sightingDownAtMs;
@@ -1034,6 +1179,7 @@ export class CueController {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.state.shiftHeld = false;
       this.leftMouseDown = false;
       this.rightMouseDown = false;
       this.sightingPressed = false;

@@ -36,6 +36,14 @@ export class CameraRig {
   private replayPocketIndex = 2;
   private replayOrbitOffsetYaw = 0;
   private replayOrbitPitchOffset = 0;
+
+  // Aim-safe Camera Presence (idle breathing + post-contact t>0 strike/break micro-impulse)
+  private readonly baseFov = 42;
+  private breathPhaseSec = 0;
+  private strikeImpulseIntensity = 0;
+  private strikeImpulseAge = 99;
+  private rackSmashIntensity = 0;
+  private rackSmashAge = 99;
   private initFollowFromCurrent(): void {
     this.followAnchorPos.copy(this.currentPos);
     this.followBaseTarget.copy(this.currentTarget);
@@ -192,12 +200,37 @@ export class CameraRig {
     outTarget.set(cx + fx * 0.48, cy + 0.002 + 0.01 * pitchFrac, cz + fz * 0.48);
   }
 
+  /**
+   * Triggers post-contact (t > 0) camera micro-impulse scaled by launch speed.
+   * Never fires before or during aim, preserving 0.0000° aim-ray lock.
+   */
+  public triggerStrikeImpulse(speed: number): void {
+    const norm = Math.max(0, Math.min(1, (speed - 1.4) / 7.8));
+    if (norm <= 0.01) return;
+    this.strikeImpulseIntensity = norm;
+    this.strikeImpulseAge = 0;
+  }
+
+  /**
+   * Secondary subtle pulse when a power break smashes into the rack (ball_ball > 5.5 m/s).
+   */
+  public triggerRackSmashImpulse(impactSpeed: number): void {
+    const norm = Math.max(0, Math.min(1, (impactSpeed - 5.2) / 4.2));
+    if (norm <= 0.01) return;
+    this.rackSmashIntensity = Math.max(this.rackSmashIntensity * 0.5, norm);
+    this.rackSmashAge = 0;
+  }
+
   public update(
     dt: number,
     camera: THREE.PerspectiveCamera,
     spec: TableSpec,
     cueBall: BallState | undefined,
-    aimYaw: number
+    aimYaw: number,
+    presenceOpts?: {
+      enabled: boolean;
+      canBreathe: boolean;
+    }
   ): void {
     if (this.mode === 'aim') {
       this.computeAimGoal(cueBall, aimYaw, spec, this.desiredPos, this.desiredTarget);
@@ -317,5 +350,51 @@ export class CameraRig {
 
     camera.position.copy(this.currentPos);
     camera.lookAt(this.currentTarget);
+
+    // Visual-only Camera Presence applied strictly AFTER camera.lookAt (0.0000° physical aim perturbation)
+    const presenceEnabled = presenceOpts?.enabled ?? true;
+    if (!presenceEnabled) {
+      if (Math.abs(camera.fov - this.baseFov) > 0.001) {
+        camera.fov = this.baseFov;
+        camera.updateProjectionMatrix();
+      }
+      return;
+    }
+
+    if (this.mode === 'aim' && presenceOpts?.canBreathe) {
+      this.breathPhaseSec += dt;
+      // ±1.1 mm gentle stance breathing at 0.23 Hz (freezes immediately on Shift or stroke)
+      camera.position.y += 0.0011 * Math.sin(2 * Math.PI * 0.23 * this.breathPhaseSec);
+    }
+
+    let pitchKickRad = 0;
+    let fovKickDeg = 0;
+
+    if (this.strikeImpulseAge < 0.45 && this.strikeImpulseIntensity > 0) {
+      this.strikeImpulseAge += dt;
+      const t = this.strikeImpulseAge;
+      const env = Math.exp(-18 * t);
+      pitchKickRad +=
+        this.strikeImpulseIntensity * ((0.42 * Math.PI) / 180) * env * Math.sin(2 * Math.PI * 14 * t);
+      fovKickDeg += this.strikeImpulseIntensity * 0.55 * Math.exp(-16 * t);
+    }
+
+    if (this.rackSmashAge < 0.45 && this.rackSmashIntensity > 0) {
+      this.rackSmashAge += dt;
+      const t = this.rackSmashAge;
+      pitchKickRad +=
+        this.rackSmashIntensity * ((0.28 * Math.PI) / 180) * Math.exp(-16 * t) * Math.sin(2 * Math.PI * 18 * t);
+      fovKickDeg += this.rackSmashIntensity * 0.32 * Math.exp(-14 * t);
+    }
+
+    if (Math.abs(pitchKickRad) > 1e-6) {
+      camera.rotateX(pitchKickRad);
+    }
+
+    const nextFov = this.baseFov + fovKickDeg;
+    if (Math.abs(camera.fov - nextFov) > 0.002) {
+      camera.fov = nextFov;
+      camera.updateProjectionMatrix();
+    }
   }
 }
