@@ -34,6 +34,14 @@ _Avoid_: Glued ball, zero-gap ball
 A Snooker-specific state where the cue ball rests against an object ball (`gap <= 0.5 mm`); if that ball is on, the player must play away without moving it and is automatically credited with legal first contact.
 _Avoid_: Snooker frozen ball, contact ball
 
+**Bank Shortening**:
+The speed-dependent narrowing of a ball's rebound angle off a cushion as higher impact force compresses the rubber nose deeper.
+_Avoid_: Fast rail bounce, cushion angle bug
+
+**Cloth Nap**:
+The directional fiber grain of traditional woolen billiard cloth running from the baulk end toward the top cushion, altering rolling resistance and gently drifting slow-moving balls along the grain.
+_Avoid_: Directional friction hack, table tilt drift
+
 ### Controls, Equipment & Sighting
 
 **Realism Preset**:
@@ -63,6 +71,14 @@ _Avoid_: Object cam, pocket preview
 **Shot Replay**:
 Deterministic playback of the most recently completed shot from selectable camera angles and playback speeds.
 _Avoid_: Killcam, instant video
+
+**Trajectory Parity**:
+Exact physical agreement between the pre-shot aiming preview path and the live shot outcome for an identical strike.
+_Avoid_: Preview accuracy, ghost-ball sync
+
+**Follow-Through**:
+The continuous forward travel, tip-contact dwell, and smooth withdrawal of the cue stick after striking the cue ball.
+_Avoid_: Hit animation, post-shot stick hide
 
 ### Play Loops & Progression
 
@@ -95,3 +111,11 @@ _Avoid_: Perfect game, one-visit sweep
 **Venue**:
 A complete billiard hall environment pairing room architecture, overhead lighting, scenic backdrop, and ambient acoustics, while allowing independent cloth color selection.
 _Avoid_: Skybox, room skin, background theme
+
+**Cloth Burnish**:
+Visible chalk smudges, skid streaks, and friction marks accumulated on the playing cloth over the course of a match.
+_Avoid_: Table decals, dirty felt overlay
+
+**Room Presence**:
+The subtle continuous visual motion and spatial acoustic life of a Venue during and between shots, including drifting dust motes under table lamps, scenic micro-motion, and stereo room tone.
+_Avoid_: Background animation, ambient noise loop
