@@ -79,6 +79,7 @@ export interface HudCallbacks {
   onUndoShot: () => void;
   onToggleLayoutEdit: () => void;
   onResetPracticeOrDrill: () => void;
+  onBrushCloth: () => void;
   onUseShotClockExtension: () => void;
   onZoomStep: (delta: number) => void;
   onSpinChange: (tipX: number, tipY: number) => void;
@@ -686,11 +687,13 @@ export class HudOverlay {
             <button class="practice-btn ${prac.layoutEditing ? 'active' : ''}" id="p-layout">${prac.layoutEditing ? (isZh ? '✓ 完成摆球 (L)' : '✓ Done Layout (L)') : isZh ? 'L 拖拽摆球' : 'L Layout Editor'}</button>
             <button class="practice-btn" id="p-undo" ${prac.undoCount === 0 ? 'disabled' : ''}>${isZh ? `U 撤回重打 (${prac.undoCount})` : `U Undo (${prac.undoCount})`}</button>
             <button class="practice-btn" id="p-setups">${isZh ? '保存/载入球型' : 'Setups & JSON'}</button>
+            <button class="practice-btn" id="p-brush">${isZh ? '🧹 刷台' : '🧹 Brush'}</button>
             <button class="practice-btn" id="p-reset">${isZh ? '重新开局摆球' : 'Re-Rack'}</button>
           `;
           this.practiceBarEl.querySelector('#p-layout')?.addEventListener('click', () => this.cb.onToggleLayoutEdit());
           this.practiceBarEl.querySelector('#p-undo')?.addEventListener('click', () => this.cb.onUndoShot());
           this.practiceBarEl.querySelector('#p-setups')?.addEventListener('click', () => this.cb.onOpenSetupsModal());
+          this.practiceBarEl.querySelector('#p-brush')?.addEventListener('click', () => this.cb.onBrushCloth());
           this.practiceBarEl.querySelector('#p-reset')?.addEventListener('click', () => this.cb.onResetPracticeOrDrill());
         } else {
           this.practiceBarEl.classList.remove('hidden');

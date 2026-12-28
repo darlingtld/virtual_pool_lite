@@ -21,12 +21,12 @@
 
 ## 下载与安装 (macOS / Windows)
 
-直接前往 [GitHub Releases (`v1.2.5`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.2.5) 下载安装包：
+直接前往 [GitHub Releases (`v1.3.0`)](https://github.com/darlingtld/virtual_pool_lite/releases/tag/v1.3.0) 下载安装包：
 
 ### macOS (Apple Silicon)
-- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.2.5-macos-arm64.dmg`
+- **DMG 安装镜像（推荐）**：`LeaffishPool-v1.3.0-macos-arm64.dmg`
   双击打开后，将 `LeaffishPool.app` 拖入右侧 `Applications` 文件夹即可。
-- **ZIP 便携压缩包**：`LeaffishPool-v1.2.5-macos-arm64.zip`
+- **ZIP 便携压缩包**：`LeaffishPool-v1.3.0-macos-arm64.zip`
   解压后即可直接运行 `LeaffishPool.app`。
 
 > **macOS 首次打开提示**：当前安装包采用本地 ad-hoc 签名，未经过 Apple 公证。如 macOS 提示"无法验证开发者"或"已损坏"，在终端运行一次以下命令移除下载隔离属性即可正常启动：
@@ -38,9 +38,9 @@
 系统要求：macOS 15+ (arm64 / Apple Silicon)。
 
 ### Windows 10 / 11 (x64)
-- **NSIS 安装包（推荐）**：`LeaffishPool-v1.2.5-windows-x64-setup.exe`
+- **NSIS 安装包（推荐）**：`LeaffishPool-v1.3.0-windows-x64-setup.exe`
   自动创建开始菜单与桌面快捷方式，若系统缺少 WebView2 Runtime 会自动引导安装。
-- **单文件便携版**：`LeaffishPool-v1.2.5-windows-x64-portable.exe`
+- **单文件便携版**：`LeaffishPool-v1.3.0-windows-x64-portable.exe`
   静态链接 MSVC CRT 与 `WebView2LoaderStatic`，免安装、无额外 DLL，双击即玩。
 
 > **Windows 首次打开提示**：CI 构建的可执行文件未附带商业代码签名证书。如 Windows Defender SmartScreen 弹出"Windows 已保护你的电脑"，点击 **更多信息 → 仍要运行** 即可启动；游戏内按 `F11` 或 `Alt+Enter` 切换全屏。
@@ -49,8 +49,8 @@
 
 ## 核心特性
 
-### 1. 240Hz 6-DOF 台球物理引擎
-- **真实杆球交互**：支持皮头偏心加塞 (`tipX`, `tipY`)、加塞偏移 (squirt)、抬杆弧线/扎杆与跳球 (`2°..78°`)、滑行向纯滚动过渡、球间摩擦碰撞偏移 (throw) 与多球簇脉冲求解。
+### 1. 240Hz 6-DOF 台球物理引擎与零漂移轨迹预测
+- **真实杆球与库边交互**：支持皮头偏心加塞 (`tipX`, `tipY`)、加塞偏移 (squirt)、连续弹性跳球 (`2°..78°`)、高速吃库压鼻变短 (Bank Shortening)、过鼻与大力拉跟微跳、镜像对称多球簇开球求解，以及斯诺克 1.38R L 型库边与顺逆毛横向漂移 (Cloth Nap)；辅助线与 240Hz 实打保持 `0.000 mm` 完全一致。
 - **3D 袋口与工况**：完整建模袋口倒角、袋心落球轨迹、袋口挂球 (Lip Hang) 与高速弹袋 (Spit-Out)。支持 **俱乐部慢台 / 赛级标准 / 职业紧袋** 三档工况与台呢快慢/袋口松紧独立微调。
 - **球杆避障与近球规则**：球杆自动遵循库边与周边球体的物理高度约束，近球自动预警连击 (Double-Hit) 风险并识别贴球 (Touching Ball)；AI 与人类玩家统一遵循连击判罚开关。
 
@@ -61,8 +61,8 @@
 | **美式 9 球 (WPA)** | 9 尺 (`2.54m × 1.27m`) 斜角宽袋 | 1 号置顶 / 9 号居中 / 2 号置尾赛级菱形摆球、开球后 Push Out 推杆抉择（含连击校验）、职业紧袋工况自动启用 WPA 三球过线开球、最小号首碰、合法借下 9 号直胜、连续三次犯规判负与 2 犯警告 |
 | **斯诺克 (WPBSA)** | 12 尺 (`3.57m × 1.78m`) 标准赛台 | D 区自由摆球、红彩交替与 `1–6` 键报彩、彩球按规顺位重置、双切线斯诺克与 Free Ball（含无辅助线自动回退与防做斯诺克校验）、**Foul & Miss 复位重打**、贴球打离与推动判罚、仅剩黑球即时终局、平分掷币争黑与超分认输 |
 
-### 3. 五座程序化 3D 球室与八款混合工艺球杆
-- **5 座 3D 主题球室（局内零扰动热切换）**：**经典胡桃木私人球房**、**高空夜景露台 Loft**、**克鲁斯堡电视转播赛场**、**复古红砖街头球吧** 与 **现代日式原木静室**，各自独立建筑结构、吊灯/桁架光影、PMREM 球面环境反射、桌框五金材质与程序化 Web Audio 卷积混响声景。
+### 3. 五座动态沉浸 3D 球室、空间声景与八款工艺球杆
+- **5 座动态 3D 主题球室（局内零扰动热切换）**：**经典胡桃木私人球房**、**高空夜景露台 Loft**、**克鲁斯堡电视转播赛场**（实时同步 3D LED 比分牌与礼仪掌声）、**复古红砖街头球吧** 与 **现代日式原木静室**，具备实景烘焙 PMREM 球面反射、聚光灯体积光束与飘尘、台呢击球擦痕积累 (Cloth Burnish) 及双声道空间环境声景。
 - **8 款工艺球杆与 3D 球杆房**：覆盖经典硬枫木、绿松石手工镶嵌、层压低偏职业杆、15K 碳纤维大师杆、两款英式白蜡木斯诺克专杆、酚醛硬头冲球杆与碳纤短跳杆；支持 360° 赏析、皮头/后把特写、物理参数对比、四族真实击球音色试听与装备持久化。
 
 ### 4. 亚毫米级瞄准精度、VP4 操控与拟真预设
@@ -119,10 +119,10 @@ bun run typecheck
 bun run icon:gen build/icon-1024.png
 
 # 构建并签名原生 macOS App (输出到 build/LeaffishPool.app)
-./scripts/build-mac-app.sh 1.2.5
+./scripts/build-mac-app.sh 1.3.0
 
 # 打包可分发的 macOS DMG 与 ZIP 安装包 (输出到 build/)
-./scripts/package-dmg.sh 1.2.5
+./scripts/package-dmg.sh 1.3.0
 
 # Windows (.exe) 构建由 GitHub Actions (.github/workflows/build-windows.yml) 在 windows-latest 上自动完成：
 # 推送 v* 标签自动构建并上传至 GitHub Releases，也可在 Actions 页面手动触发 workflow_dispatch。
@@ -146,5 +146,5 @@ src-tauri/   # Tauri v2 Windows WebView2 原生壳层、静态 CRT 配置与 NSI
 .github/     # GitHub Actions Windows x64 (.exe) 自动构建与发布工作流
 scripts/     # build-mac-app.sh 与 package-dmg.sh 打包脚本
 docs/        # 架构研究、路线图文档与游戏实机截图 (docs/screenshots/)
-tests/       # Vitest 单元测试套件 (8 个测试文件，59 项用例)
+tests/       # Vitest 单元测试套件 (8 个测试文件，80+ 项物理/规则/AI/手感/持久化回归用例)
 ```

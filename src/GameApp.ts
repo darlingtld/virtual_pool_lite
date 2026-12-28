@@ -67,6 +67,7 @@ import { SnookerEngine } from './rules/SnookerEngine';
 import { placeCueBall, type RuleEngine } from './rules/RuleEngine';
 import { AIPlayer } from './ai/AIPlayer';
 import { LoungeScene } from './render/LoungeScene';
+import type { BurnishSkidSegment } from './render/ProceduralTextures';
 import { getShaftVibrationProfile } from './render/CueStickMesh';
 import { CameraRig } from './render/CameraRig';
 import { AimAssistOverlay } from './render/AimAssistOverlay';
@@ -80,10 +81,68 @@ import {
 import { HudOverlay } from './ui/HudOverlay';
 import { MenuModal, type MenuTab } from './ui/MenuModal';
 
-const LEGACY_SETTINGS_KEY = 'leaffish_pool_settings_v1';
-const SETTINGS_KEY = 'leaffish_settings_v2';
+const LEGACY_V1_SETTINGS_KEY = 'leaffish_pool_settings_v1';
+const LEGACY_V2_SETTINGS_KEY = 'leaffish_settings_v2';
+export const SETTINGS_KEY = 'leaffish_settings_v3';
 const LEGACY_STATS_KEY = 'leaffish_pool_stats_v1';
 const STATS_KEY = 'leaffish_stats_v2';
+
+export function migrateAndNormalizeSettings(
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null | undefined
+): GameSettings {
+  const inferNapFromPreset = (preset: unknown): GameSettings['snookerNapMode'] => {
+    if (preset === 'vp4_hardcore') return 'tournament';
+    if (preset === 'pro_sim' || preset === 'custom') return 'standard';
+    return 'off';
+  };
+
+  const normalize = (parsed: Record<string, unknown>, fromLegacy: boolean): GameSettings => {
+    const merged = {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      venueId: sanitizeVenueId(parsed.venueId),
+      equippedCues: sanitizeEquippedCues(
+        parsed.equippedCues as Partial<Record<'poolPlay' | 'snookerPlay' | 'breakCue' | 'jumpCue', unknown>> | undefined
+      ),
+    } as GameSettings;
+    if (fromLegacy) {
+      merged.ambienceEnabled = true;
+      merged.roomPresenceEnabled = true;
+      merged.cameraPresenceEnabled = true;
+      merged.snookerNapMode =
+        parsed.snookerNapMode === 'off' ||
+        parsed.snookerNapMode === 'standard' ||
+        parsed.snookerNapMode === 'tournament'
+          ? parsed.snookerNapMode
+          : inferNapFromPreset(parsed.realismPreset);
+    } else if (
+      merged.snookerNapMode !== 'off' &&
+      merged.snookerNapMode !== 'standard' &&
+      merged.snookerNapMode !== 'tournament'
+    ) {
+      merged.snookerNapMode = inferNapFromPreset(merged.realismPreset);
+    }
+    return merged;
+  };
+
+  try {
+    if (storage) {
+      const rawV3 = storage.getItem(SETTINGS_KEY);
+      if (rawV3) return normalize(JSON.parse(rawV3) as Record<string, unknown>, false);
+
+      const rawLegacy =
+        storage.getItem(LEGACY_V2_SETTINGS_KEY) ?? storage.getItem(LEGACY_V1_SETTINGS_KEY);
+      if (rawLegacy) {
+        const migrated = normalize(JSON.parse(rawLegacy) as Record<string, unknown>, true);
+        storage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+        return migrated;
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { ...DEFAULT_SETTINGS, equippedCues: { ...DEFAULT_EQUIPPED_CUES } };
+}
 
 const DEFAULT_SETTINGS: GameSettings = {
   mode: 'chinese8',
@@ -169,6 +228,9 @@ export class GameApp {
   /** Remaining post-shot settle beat (s); < 0 when inactive */
   private settleRemainingSec = -1;
   private lastTintedChalk = -1;
+  private pendingBurnishOrigin: { x: number; z: number; chalkIntensity: number } | null = null;
+  private pendingBurnishSkids: BurnishSkidSegment[] = [];
+  private prevBallBurnishPos = new Map<number, { x: number; z: number }>();
 
   // M2 Cue Kit, Chalk Wear, Stroke Straightness Telemetry, Sighting & Deterministic Replay
   private activeCue: CueType = 'play_cue';
@@ -242,6 +304,7 @@ export class GameApp {
       onUndoShot: () => this.undoPracticeShot(),
       onToggleLayoutEdit: () => this.toggleLayoutEdit(),
       onResetPracticeOrDrill: () => this.resetPracticeOrDrill(),
+      onBrushCloth: () => this.lounge.resetClothBurnish(),
       onUseShotClockExtension: () => {
         if (this.shotClock.useExtension()) {
           this.sound.playClockTick(false);
@@ -436,6 +499,7 @@ export class GameApp {
     });
     this.lounge.scene.add(this.lounge.cueStick.chalkMistMesh);
     this.sound.setRoomPresenceEnabled(this.settings.roomPresenceEnabled);
+    this.lounge.setRoomPresenceEnabled(this.settings.roomPresenceEnabled);
     window.addEventListener('resize', () => {
       this.lounge.resize(window.innerWidth, window.innerHeight);
     });
@@ -448,28 +512,9 @@ export class GameApp {
   }
 
   private loadSettings(): GameSettings {
-    const normalize = (parsed: Record<string, unknown>): GameSettings => ({
-      ...DEFAULT_SETTINGS,
-      ...parsed,
-      venueId: sanitizeVenueId(parsed.venueId),
-      equippedCues: sanitizeEquippedCues(
-        parsed.equippedCues as Partial<Record<'poolPlay' | 'snookerPlay' | 'breakCue' | 'jumpCue', unknown>> | undefined
-      ),
-    });
-    try {
-      const rawV2 = localStorage.getItem(SETTINGS_KEY);
-      if (rawV2) return normalize(JSON.parse(rawV2) as Record<string, unknown>);
-      // Lossless migration from v1 settings
-      const rawV1 = localStorage.getItem(LEGACY_SETTINGS_KEY);
-      if (rawV1) {
-        const migrated = normalize(JSON.parse(rawV1) as Record<string, unknown>);
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
-        return migrated;
-      }
-    } catch {
-      // Ignore storage errors
-    }
-    return { ...DEFAULT_SETTINGS, equippedCues: { ...DEFAULT_EQUIPPED_CUES } };
+    return migrateAndNormalizeSettings(
+      typeof localStorage !== 'undefined' ? localStorage : null
+    );
   }
 
   private saveSettings(): void {
@@ -695,6 +740,7 @@ export class GameApp {
     this.sound.setEnabled(this.settings.soundEnabled);
     this.sound.setAmbienceEnabled(this.settings.ambienceEnabled);
     this.sound.setRoomPresenceEnabled(this.settings.roomPresenceEnabled);
+    this.lounge.setRoomPresenceEnabled(this.settings.roomPresenceEnabled);
     this.shotClock.enabled = this.sessionKind === 'match' && this.settings.shotClockEnabled;
     this.saveSettings();
     this.syncCueStickVisual();
@@ -833,6 +879,7 @@ export class GameApp {
     this.raceMatch = createRaceMatch(next.raceTo, next.breakFormat, null, 0);
     this.liveMetrics = createLiveMatchMetrics();
     this.applySettings(next, true);
+    this.lounge.resetClothBurnish();
   }
 
   private openMenu(initialTab: MenuTab = 'match'): void {
@@ -887,9 +934,11 @@ export class GameApp {
     this.raceMatch = createRaceMatch(stop.raceTo, stop.breakFormat, stop.id, 0);
     this.liveMetrics = createLiveMatchMetrics();
     this.applySettings(next, true);
+    this.lounge.resetClothBurnish();
   }
 
   private handleNextFrameOrMatch(): void {
+    // Persist Cloth Burnish across frames of the same Race Match; reset only when starting a fresh match
     if (this.raceMatch.matchOver) {
       this.raceMatch = createRaceMatch(
         this.settings.raceTo,
@@ -898,6 +947,7 @@ export class GameApp {
         0
       );
       this.liveMetrics = createLiveMatchMetrics();
+      this.lounge.resetClothBurnish();
     }
     this.startNewFrame();
   }
@@ -1007,6 +1057,7 @@ export class GameApp {
     this.world = new PhysicsWorld(spec);
     this.lounge.rebuildTable(spec, this.settings.feltTheme);
     this.drillRun = startDrillRun(drill, spec);
+    this.lounge.resetClothBurnish();
     this.applyDrillLayout(this.drillRun.currentLayout);
   }
 
@@ -1634,6 +1685,17 @@ export class GameApp {
       miscue: shotEv.miscue,
       chalkLevel: this.chalkLevel,
     });
+    this.pendingBurnishOrigin = {
+      x: strikeBallX,
+      z: strikeBallZ,
+      chalkIntensity: Math.min(1, (speed / 6.5) * (0.3 + 0.7 * Math.hypot(tipX, tipY)) * this.chalkLevel),
+    };
+    this.pendingBurnishSkids.length = 0;
+    this.prevBallBurnishPos.clear();
+    for (const b of this.world.balls) {
+      if (b.active && !b.pocketed) this.prevBallBurnishPos.set(b.id, { x: b.x, z: b.z });
+    }
+
     this.cameraRig.triggerStrikeImpulse(speed);
     this.sound.hushApplause();
 
@@ -1699,6 +1761,12 @@ export class GameApp {
 
   private finishShotSimulation(): void {
     this.settleRemainingSec = -1;
+    if (this.pendingBurnishOrigin || this.pendingBurnishSkids.length > 0) {
+      this.lounge.stampShotBurnish(this.pendingBurnishOrigin, this.pendingBurnishSkids);
+      this.pendingBurnishOrigin = null;
+      this.pendingBurnishSkids.length = 0;
+      this.prevBallBurnishPos.clear();
+    }
     const events = this.world.getShotEvents();
     // Update replay target pocket if an actual object ball was potted!
     if (this.lastShotRecord && events.pottedBalls.length > 0) {
@@ -2237,6 +2305,34 @@ export class GameApp {
           this.physicsAccum -= FIXED_DT;
           steps++;
         }
+        // Record high-slip initial skid streaks (< 0.35 s, cap 24 segments) for once-per-shot Cloth Burnish
+        if (this.simTimeElapsed <= 0.35 && this.pendingBurnishSkids.length < 24) {
+          const R = this.world.spec.ballRadius;
+          for (const b of this.world.balls) {
+            const prev = this.prevBallBurnishPos.get(b.id);
+            if (!b.active || b.pocketed) {
+              this.prevBallBurnishPos.delete(b.id);
+              continue;
+            }
+            if (prev && b.y <= R + 0.002) {
+              const slip = Math.hypot(b.vx + b.wz * R, b.vz - b.wx * R);
+              if (slip > 1.5 && Math.hypot(b.x - prev.x, b.z - prev.z) > 0.006) {
+                this.pendingBurnishSkids.push({
+                  x0: prev.x,
+                  z0: prev.z,
+                  x1: b.x,
+                  z1: b.z,
+                  intensity: Math.min(1, (slip - 1.5) / 5.5),
+                });
+                prev.x = b.x;
+                prev.z = b.z;
+                if (this.pendingBurnishSkids.length >= 24) break;
+              }
+            } else if (!prev) {
+              this.prevBallBurnishPos.set(b.id, { x: b.x, z: b.z });
+            }
+          }
+        }
         if (impacts.length > 0) {
           this.sound.playImpacts(impacts, this.world.spec.halfL);
           for (const imp of impacts) {
@@ -2443,6 +2539,31 @@ export class GameApp {
         !this.controller.state.isStroking &&
         !this.controller.state.isCharging,
     });
+    this.lounge.updateAtmosphere(nowSec);
+    if (this.getEffectiveVenueId() === 'crucible_arena') {
+      const isZh = this.settings.language === 'zh';
+      const aiLbl = AI_LABELS[this.settings.aiDifficulty];
+      const p0Name = isZh ? hud.players[0].nameZh : hud.players[0].nameEn;
+      const p1Name =
+        this.settings.opponentType === 'ai'
+          ? isZh
+            ? aiLbl.zh
+            : aiLbl.en
+          : isZh
+            ? hud.players[1].nameZh
+            : hud.players[1].nameEn;
+      this.lounge.syncCrucibleScoreboard({
+        p0Name,
+        p1Name,
+        p0Score: hud.players[0].score,
+        p1Score: hud.players[1].score,
+        p0Frames: this.raceMatch.raceTo > 1 ? this.raceMatch.scores[0] : hud.players[0].framesWon,
+        p1Frames: this.raceMatch.raceTo > 1 ? this.raceMatch.scores[1] : hud.players[1].framesWon,
+        raceTo: this.raceMatch.raceTo,
+        activePlayer: hud.activePlayer,
+        currentBreak: hud.players[hud.activePlayer]?.currentBreak,
+      });
+    }
     this.lounge.render();
 
     // Sync lightweight HUD updates (skipped while hidden in LOBBY)

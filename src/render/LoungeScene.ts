@@ -7,12 +7,14 @@ import { CUSHION_THICK, getTableRailHeights, WOOD_BORDER } from '../physics/cueC
 import {
   createArchitecturalWallTexture,
   createBrickTextures,
+  createBrushedMetalNormalMap,
   createChalkboardTexture,
   createDartboardTexture,
   createFeltTextures,
   createHardwoodFloorTexture,
   createNeonSignTexture,
   createParlorArtworkTexture,
+  createPebbledLeatherNormalMap,
   createPoolBallTexture,
   createRugTexture,
   createScoreboardTexture,
@@ -23,7 +25,12 @@ import {
   createSumiScrollTexture,
   createVenueEnvironment,
   createWalnutTexture,
+  drawBaseTablePatina,
+  drawScoreboardCanvas,
   FELT_PALETTES,
+  stampClothBurnishMarks,
+  type BroadcastScoreboardState,
+  type BurnishSkidSegment,
   type FeltTextureSet,
   type SurfaceTextureSet,
 } from './ProceduralTextures';
@@ -49,15 +56,44 @@ export class LoungeScene {
   private readonly targetRingMeshes = new Map<number, THREE.Mesh>();
   private targetRingSpecRadius = 0;
 
-  private readonly walnutTextures: { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture };
+  private readonly walnutTextures: {
+    map: THREE.CanvasTexture;
+    roughnessMap: THREE.CanvasTexture;
+    normalMap: THREE.CanvasTexture;
+  };
+  private readonly leatherNormalMap: THREE.CanvasTexture;
+  private readonly metalNormalMap: THREE.CanvasTexture;
   private readonly floorTexture: THREE.CanvasTexture;
   private readonly shadowBlobTexture: THREE.CanvasTexture;
   private readonly pocketWellTexture: THREE.CanvasTexture;
   private readonly venueTextures = new Map<string, THREE.CanvasTexture>();
   private readonly venueTextureSets = new Map<string, SurfaceTextureSet>();
-  private readonly venueEnvs = new Map<VenueId, THREE.WebGLRenderTarget>();
+  private readonly sharedPmrem: THREE.PMREMGenerator;
+  private readonly sceneEnvCache = new Map<string, THREE.WebGLRenderTarget>();
+  private readonly fallbackVenueEnvs = new Map<VenueId, THREE.WebGLRenderTarget>();
+  private readonly dustMotesMesh: THREE.InstancedMesh;
+  private readonly dustMoteUniforms = {
+    uTime: { value: 0 },
+    uOpacity: { value: 0.34 },
+    uColor: { value: new THREE.Color(0xfff0d4) },
+  };
+  private readonly volumetricCones: THREE.ShaderMaterial[] = [];
+  private readonly feltTextureCache = new Map<string, FeltTextureSet>();
   private feltTextures: FeltTextureSet | null = null;
   private feltTextureKey = '';
+  private roomPresenceEnabled = true;
+  private lastLampOpacity = 1;
+  private lastScoreboardSig = '';
+
+  // Per-venue living detail references (zero allocations per frame)
+  private parlorClockMinuteHand: THREE.Object3D | null = null;
+  private parlorClockSecondHand: THREE.Object3D | null = null;
+  private parlorSconceMaterials: THREE.MeshStandardMaterial[] = [];
+  private neonSignMaterials: THREE.MeshBasicMaterial[] = [];
+  private neonAccentLights: THREE.PointLight[] = [];
+  private skylineBeaconMats: THREE.MeshBasicMaterial[] = [];
+  private shojiSwayMaterials: THREE.MeshStandardMaterial[] = [];
+
   private ballInHandRing: THREE.Mesh;
   private practiceZoneGroup = new THREE.Group();
   private practiceZoneDisc: THREE.Mesh;
@@ -84,7 +120,9 @@ export class LoungeScene {
     this.scene.background = new THREE.Color(VENUES[DEFAULT_VENUE_ID].bgHex);
     this.scene.fog = new THREE.FogExp2(VENUES[DEFAULT_VENUE_ID].fogHex, VENUES[DEFAULT_VENUE_ID].fogDensity);
 
-    const initEnv = this.getVenueEnv(DEFAULT_VENUE_ID);
+    this.sharedPmrem = new THREE.PMREMGenerator(this.renderer);
+    this.sharedPmrem.compileCubemapShader();
+    const initEnv = this.getFallbackVenueEnv(DEFAULT_VENUE_ID);
     this.scene.environment = initEnv.texture;
 
     this.camera = new THREE.PerspectiveCamera(
@@ -95,9 +133,13 @@ export class LoungeScene {
     );
 
     this.walnutTextures = createWalnutTexture();
+    this.leatherNormalMap = createPebbledLeatherNormalMap();
+    this.metalNormalMap = createBrushedMetalNormalMap();
     this.floorTexture = createHardwoodFloorTexture();
     this.shadowBlobTexture = this.createContactShadowTexture();
     this.pocketWellTexture = this.createPocketWellTexture();
+    this.dustMotesMesh = this.createDustMotesField();
+    this.scene.add(this.dustMotesMesh);
     this.scene.add(this.roomRoot);
     this.scene.add(this.lampFixtureRoot);
     this.scene.add(this.lightingRoot);
@@ -206,14 +248,231 @@ export class LoungeScene {
     }
     return set;
   }
-  private getVenueEnv(venueId: VenueId): THREE.WebGLRenderTarget {
-    let rt = this.venueEnvs.get(venueId);
+  private getFallbackVenueEnv(venueId: VenueId): THREE.WebGLRenderTarget {
+    let rt = this.fallbackVenueEnvs.get(venueId);
     if (!rt) {
       rt = createVenueEnvironment(this.renderer, venueId);
-      this.venueEnvs.set(venueId, rt);
+      this.fallbackVenueEnvs.set(venueId, rt);
     }
     return rt;
   }
+
+  /**
+   * Captures a true 128x128 3D room CubeCamera -> PMREM reflection probe at table center
+   * cached by `${venueId}:${feltTheme}` using the single persistent PMREMGenerator.
+   */
+  private bakeOrGetSceneProbe(venueId: VenueId, feltTheme: FeltTheme): THREE.Texture {
+    const key = `${venueId}:${feltTheme}`;
+    const cached = this.sceneEnvCache.get(key);
+    if (cached) return cached.texture;
+
+    const prevBallsVis = this.ballsRoot.visible;
+    const prevCueVis = this.cueStick.group.visible;
+    const prevMistVis = this.cueStick.chalkMistMesh.visible;
+    const prevDustVis = this.dustMotesMesh.visible;
+    const prevLampVis = this.lampFixtureRoot.visible;
+    const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+
+    this.ballsRoot.visible = false;
+    this.cueStick.group.visible = false;
+    this.cueStick.chalkMistMesh.visible = false;
+    this.dustMotesMesh.visible = false;
+    this.lampFixtureRoot.visible = true;
+    this.setLampFixtureOpacity(1.0);
+    for (const c of this.volumetricCones) c.uniforms.uOpacity.value = 0;
+
+    // Seed fallback environment during the capture so walls/metals have ambient sky fill
+    this.scene.environment = this.getFallbackVenueEnv(venueId).texture;
+    this.renderer.shadowMap.autoUpdate = false;
+
+    const cubeRT = new THREE.WebGLCubeRenderTarget(128, {
+      generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter,
+    });
+    const cubeCam = new THREE.CubeCamera(0.08, 32, cubeRT);
+    cubeCam.position.set(0, 0.065, 0);
+    cubeCam.update(this.renderer, this.scene);
+
+    const pmremRT = this.sharedPmrem.fromCubemap(cubeRT.texture);
+    cubeRT.dispose();
+
+    this.ballsRoot.visible = prevBallsVis;
+    this.cueStick.group.visible = prevCueVis;
+    this.cueStick.chalkMistMesh.visible = prevMistVis;
+    this.dustMotesMesh.visible = prevDustVis && this.roomPresenceEnabled;
+    this.lampFixtureRoot.visible = prevLampVis;
+    for (const c of this.volumetricCones) {
+      c.uniforms.uOpacity.value = this.roomPresenceEnabled ? 0.095 : 0;
+    }
+    this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+
+    this.sceneEnvCache.set(key, pmremRT);
+    return pmremRT.texture;
+  }
+
+  private createVolumetricConeMesh(
+    topR: number,
+    bottomR: number,
+    height: number,
+    colorHex: number
+  ): THREE.Mesh {
+    const geom = new THREE.CylinderGeometry(topR, bottomR, height, 28, 1, true);
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uColor: { value: new THREE.Color(colorHex) },
+        uOpacity: { value: this.roomPresenceEnabled ? 0.095 : 0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float camDist = length(cameraPosition - vWorldPos);
+          float fresnel = pow(abs(dot(normalize(vWorldNormal), V)), 1.85);
+          float vertFade = pow(vUv.y, 1.35) * smoothstep(0.0, 0.16, 1.0 - vUv.y);
+          float nearFade = smoothstep(0.42, 1.28, camDist);
+          float alpha = uOpacity * fresnel * vertFade * nearFade;
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
+    });
+    this.volumetricCones.push(mat);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.renderOrder = 4;
+    return mesh;
+  }
+
+  /**
+   * 128 single-draw-call GPU shader dust motes drifting lazily through the overhead spotlight cone.
+   */
+  private createDustMotesField(): THREE.InstancedMesh {
+    const count = 128;
+    const geom = new THREE.PlaneGeometry(0.0085, 0.0085);
+    const seeds = new Float32Array(count * 4);
+    let s = 44119;
+    const rand = (): number => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    for (let i = 0; i < count; i++) {
+      seeds[i * 4] = (rand() * 2 - 1) * 1.45;
+      seeds[i * 4 + 1] = 0.08 + rand() * 1.48;
+      seeds[i * 4 + 2] = (rand() * 2 - 1) * 0.78;
+      seeds[i * 4 + 3] = rand() * Math.PI * 2;
+    }
+    geom.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
+
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: this.dustMoteUniforms,
+      vertexShader: `
+        attribute vec4 aSeed;
+        uniform float uTime;
+        varying vec2 vUv;
+        varying float vMask;
+        void main() {
+          vUv = uv;
+          float ph = aSeed.w;
+          float y = 0.08 + mod(aSeed.y - 0.08 + uTime * 0.018 + ph * 0.1, 1.48);
+          float x = aSeed.x + sin(uTime * 0.31 + ph) * 0.055;
+          float z = aSeed.z + cos(uTime * 0.27 + ph * 1.3) * 0.045;
+          // Mask strictly inside overhead lamp cone + fade near bed and lamp hood
+          float coneRx = mix(1.45, 0.92, clamp((y - 0.08) / 1.48, 0.0, 1.0));
+          float coneRz = mix(0.82, 0.34, clamp((y - 0.08) / 1.48, 0.0, 1.0));
+          float radial = length(vec2(x / coneRx, z / coneRz));
+          float coneMask = 1.0 - smoothstep(0.72, 1.05, radial);
+          float vertMask = smoothstep(0.08, 0.26, y) * (1.0 - smoothstep(1.28, 1.56, y));
+          float twinkle = 0.65 + 0.35 * sin(uTime * 1.4 + ph * 3.1);
+          vMask = coneMask * vertMask * twinkle;
+
+          vec4 mvCenter = viewMatrix * vec4(x, y, z, 1.0);
+          float distFade = smoothstep(0.35, 0.95, -mvCenter.z);
+          vMask *= distFade;
+          mvCenter.xy += position.xy;
+          gl_Position = projectionMatrix * mvCenter;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying float vMask;
+        void main() {
+          float d = length(vUv - 0.5) * 2.0;
+          float soft = pow(max(0.0, 1.0 - d), 2.2);
+          float a = soft * vMask * uOpacity;
+          if (a < 0.003) discard;
+          gl_FragColor = vec4(uColor, a);
+        }
+      `,
+    });
+
+    const inst = new THREE.InstancedMesh(geom, mat, count);
+    const idMat = new THREE.Matrix4();
+    for (let i = 0; i < count; i++) inst.setMatrixAt(i, idMat);
+    inst.instanceMatrix.needsUpdate = true;
+    inst.frustumCulled = false;
+    return inst;
+  }
+
+  public setRoomPresenceEnabled(enabled: boolean): void {
+    this.roomPresenceEnabled = enabled;
+    this.dustMotesMesh.visible = enabled;
+    for (const c of this.volumetricCones) {
+      c.uniforms.uOpacity.value = enabled ? 0.095 : 0;
+    }
+  }
+
+  public resetClothBurnish(): void {
+    if (!this.feltTextures || !this.currentSpec) return;
+    const canvas = this.feltTextures.bedPatinaMap.image as HTMLCanvasElement | undefined;
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    drawBaseTablePatina(canvas, this.currentSpec);
+    this.feltTextures.bedPatinaMap.needsUpdate = true;
+  }
+
+  public stampShotBurnish(
+    strikeOrigin: { x: number; z: number; chalkIntensity: number } | null,
+    skidSegments: readonly BurnishSkidSegment[]
+  ): void {
+    if (!this.roomPresenceEnabled || !this.feltTextures || !this.currentSpec) return;
+    stampClothBurnishMarks(this.feltTextures.bedPatinaMap, this.currentSpec, strikeOrigin, skidSegments);
+  }
+
+  public syncCrucibleScoreboard(state: BroadcastScoreboardState): void {
+    if (this.currentVenueId !== 'crucible_arena') return;
+    const sig = `${state.p0Name}|${state.p1Name}|${state.p0Score}|${state.p1Score}|${state.p0Frames}:${state.p1Frames}:${state.raceTo}:${state.activePlayer}:${state.currentBreak ?? 0}`;
+    if (sig === this.lastScoreboardSig) return;
+    this.lastScoreboardSig = sig;
+    const tex = this.venueTextures.get('crucible_scoreboard_v2');
+    if (!tex) return;
+    const canvas = tex.image as HTMLCanvasElement | undefined;
+    if (!canvas || typeof canvas.getContext !== 'function') return;
+    drawScoreboardCanvas(canvas, state);
+    tex.needsUpdate = true;
+  }
+
   public getVenueId(): VenueId {
     return this.currentVenueId;
   }
@@ -221,9 +480,11 @@ export class LoungeScene {
   public setVenue(venueId: VenueId): void {
     if (venueId === this.currentVenueId) return;
     this.currentVenueId = venueId;
+    this.lastScoreboardSig = '';
     this.buildVenueRoom(venueId);
     if (this.currentSpec) {
       this.rebuildTable(this.currentSpec, this.currentFeltTheme);
+      this.resetClothBurnish();
     }
   }
 
@@ -274,6 +535,11 @@ export class LoungeScene {
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 14), bulbMat);
       bulb.position.set(sx, lampBarY - 0.15, 0);
       this.lampFixtureRoot.add(bulb);
+
+      const coneH = Math.max(0.95, lampBarY - 0.24);
+      const cone = this.createVolumetricConeMesh(0.22, 0.72, coneH, 0xffeacc);
+      cone.position.set(sx, lampBarY - 0.21 - coneH * 0.5, 0);
+      this.lampFixtureRoot.add(cone);
     }
   }
 
@@ -299,9 +565,23 @@ export class LoungeScene {
       cable.position.set(dx, (ceilY + lampY) * 0.5, 0);
       this.lampFixtureRoot.add(cable);
     }
+
+    const coneH = Math.max(1.05, lampY - 0.08);
+    const cone = this.createVolumetricConeMesh(0.88, 1.48, coneH, 0xfff4e2);
+    cone.position.set(0, lampY - 0.04 - coneH * 0.5, 0);
+    this.lampFixtureRoot.add(cone);
   }
 
   private buildVenueRoom(venueId: VenueId): void {
+    this.volumetricCones.length = 0;
+    this.parlorClockMinuteHand = null;
+    this.parlorClockSecondHand = null;
+    this.parlorSconceMaterials = [];
+    this.neonSignMaterials = [];
+    this.skylineBeaconMats = [];
+    this.shojiSwayMaterials = [];
+    this.lastLampOpacity = 1;
+
     this.disposeGroup(this.roomRoot);
     this.disposeGroup(this.lampFixtureRoot);
 
@@ -309,8 +589,11 @@ export class LoungeScene {
     this.scene.background = new THREE.Color(venue.bgHex);
     this.scene.fog = new THREE.FogExp2(venue.fogHex, venue.fogDensity);
     this.renderer.toneMappingExposure = venue.exposure;
+    this.dustMoteUniforms.uColor.value.setHex(
+      venueId === 'crucible_arena' ? 0xdcecff : venueId === 'skyline_loft' ? 0xeaf2ff : 0xfff0d4
+    );
 
-    this.scene.environment = this.getVenueEnv(venueId).texture;
+    this.scene.environment = this.getFallbackVenueEnv(venueId).texture;
     const floorY = -0.82;
 
     if (venueId === 'walnut_parlor') {
@@ -539,6 +822,36 @@ export class LoungeScene {
         sc.add(shade);
         this.roomRoot.add(sc);
       }
+      this.parlorSconceMaterials.push(sconceShade);
+
+      // Wall-mounted brass parlor regulator clock with live minute/second hands
+      const clockGroup = new THREE.Group();
+      clockGroup.position.set(-roomW * 0.5 + 0.06, 1.48, 1.35);
+      clockGroup.rotation.y = Math.PI / 2;
+      clockGroup.add(new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.045, 28).rotateX(Math.PI / 2), sconceMetal));
+      const dial = new THREE.Mesh(
+        new THREE.CircleGeometry(0.165, 28),
+        new THREE.MeshStandardMaterial({ color: 0xf5ecd8, roughness: 0.55 })
+      );
+      dial.position.z = 0.025;
+      clockGroup.add(dial);
+      const handMat = new THREE.MeshBasicMaterial({ color: 0x1b1410 });
+      const secMat = new THREE.MeshBasicMaterial({ color: 0xa8261e });
+      const minPivot = new THREE.Group();
+      minPivot.position.z = 0.028;
+      const minHand = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.12, 0.003), handMat);
+      minHand.position.y = 0.05;
+      minPivot.add(minHand);
+      clockGroup.add(minPivot);
+      const secPivot = new THREE.Group();
+      secPivot.position.z = 0.031;
+      const secHand = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.135, 0.003), secMat);
+      secHand.position.y = 0.055;
+      secPivot.add(secHand);
+      clockGroup.add(secPivot);
+      this.parlorClockMinuteHand = minPivot;
+      this.parlorClockSecondHand = secPivot;
+      this.roomRoot.add(clockGroup);
 
       this.buildThreeShadeLamp(1.62, ceilY, 0x0e4f2d, 0x0a2e19, 0xc59a47);
     } else if (venueId === 'skyline_loft') {
@@ -693,6 +1006,19 @@ export class LoungeScene {
       duct.position.set(0, ceilY - 0.26, -roomD * 0.5 + 0.9);
       this.roomRoot.add(duct);
 
+      // Asynchronous red rooftop aircraft-warning beacons outside panoramic windows
+      for (const [bx, by, bz] of [
+        [-2.8, 1.62, -roomD * 0.5 - 1.05],
+        [1.95, 1.88, -roomD * 0.5 - 1.08],
+        [roomW * 0.5 + 1.05, 1.72, -1.6],
+      ] as const) {
+        const bMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.85 });
+        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.034, 10, 8), bMat);
+        beacon.position.set(bx, by, bz);
+        this.roomRoot.add(beacon);
+        this.skylineBeaconMats.push(bMat);
+      }
+
       this.buildLinearLedLamp(1.74, ceilY, 0x161a22, 0xdce4ee);
     } else if (venueId === 'crucible_arena') {
       const roomW = 14.5;
@@ -840,15 +1166,8 @@ export class LoungeScene {
       addScoreboard(4.0, 1.25, 0, 2.38, -bz - 3.35, 0);
       addScoreboard(3.5, 1.1, bx + 3.35, 2.28, 0, -Math.PI / 2);
 
-      // Overhead black box-truss broadcast lighting gantry with PAR cans & soft volumetric light cone
+      // Overhead black box-truss broadcast lighting gantry with PAR cans & Fresnel volumetric cone
       const panelMat = new THREE.MeshBasicMaterial({ color: 0xf7fbff });
-      const beamGlowMat = new THREE.MeshBasicMaterial({
-        color: 0xdcecff,
-        transparent: true,
-        opacity: 0.04,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
       const gantryY = 2.42;
       for (const gz of [-0.62, 0.62]) {
         const beam = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 0.14), trussMat);
@@ -875,8 +1194,8 @@ export class LoungeScene {
       const ledFace = new THREE.Mesh(new THREE.PlaneGeometry(2.48, 0.68).rotateX(Math.PI / 2), panelMat);
       ledFace.position.set(0, gantryY - 0.125, 0);
       this.lampFixtureRoot.add(ledFace);
-      const beamCone = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.9, 1.95, 24, 1, true), beamGlowMat);
-      beamCone.position.set(0, gantryY - 1.1, 0);
+      const beamCone = this.createVolumetricConeMesh(0.95, 1.88, 2.05, 0xdcecff);
+      beamCone.position.set(0, gantryY - 1.16, 0);
       this.lampFixtureRoot.add(beamCone);
     } else if (venueId === 'brick_pool_hall') {
       const roomW = 11.2;
@@ -952,15 +1271,17 @@ export class LoungeScene {
         this.roomRoot.add(bracket);
       }
 
-      // 3D-boxed neon signs with dark metal backing frames
+      // 3D-boxed neon signs with dark metal backing frames & subtle transformer ballast hum
       const addNeonSign = (tex: THREE.CanvasTexture, sw: number, sh: number, x: number, y: number, z: number, ry: number): void => {
         const g = new THREE.Group();
         g.position.set(x, y, z);
         g.rotation.y = ry;
         g.add(new THREE.Mesh(new THREE.BoxGeometry(sw + 0.08, sh + 0.08, 0.07), ironMat));
-        const face = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), new THREE.MeshBasicMaterial({ map: tex }));
+        const faceMat = new THREE.MeshBasicMaterial({ map: tex });
+        const face = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), faceMat);
         face.position.z = 0.04;
         g.add(face);
+        this.neonSignMaterials.push(faceMat);
         this.roomRoot.add(g);
       };
       addNeonSign(neonMainTex, 2.2, 0.82, 1.35, 1.24, -roomD * 0.5 + 0.06, 0);
@@ -1109,6 +1430,8 @@ export class LoungeScene {
       addPlasterWall(roomD, roomW * 0.5, 0, -Math.PI / 2);
 
       // True 3D framed Shoji screens with backlit bamboo-shadow washi paper & real 3D cedar kumiko lattice
+      shojiTex.wrapS = THREE.MirroredRepeatWrapping;
+      shojiTex.wrapT = THREE.ClampToEdgeWrapping;
       const shojiMat = new THREE.MeshStandardMaterial({
         map: shojiTex,
         emissive: new THREE.Color(0xf3e7cf),
@@ -1116,6 +1439,7 @@ export class LoungeScene {
         emissiveIntensity: 0.62,
         roughness: 0.96,
       });
+      this.shojiSwayMaterials.push(shojiMat);
       const buildShojiScreen = (sw: number, sh: number, cols: number, rows: number, x: number, y: number, z: number, ry: number): void => {
         const g = new THREE.Group();
         g.position.set(x, y, z);
@@ -1252,10 +1576,23 @@ export class LoungeScene {
     }
   }
 
-  private rebuildLighting(spec: TableSpec, feltTheme: FeltTheme): void {
+  private disposeLighting(): void {
     while (this.lightingRoot.children.length > 0) {
-      this.lightingRoot.remove(this.lightingRoot.children[0]);
+      const child = this.lightingRoot.children[0];
+      this.lightingRoot.remove(child);
+      if (child instanceof THREE.Light && child.shadow?.map) {
+        child.shadow.map.dispose();
+        child.shadow.map = null;
+      }
+      if ('dispose' in child && typeof (child as { dispose?: () => void }).dispose === 'function') {
+        (child as { dispose: () => void }).dispose();
+      }
     }
+  }
+
+  private rebuildLighting(spec: TableSpec, feltTheme: FeltTheme): void {
+    this.disposeLighting();
+    this.neonAccentLights = [];
     const venue = VENUES[this.currentVenueId];
 
     const groundBounceHex =
@@ -1320,10 +1657,15 @@ export class LoungeScene {
       ]);
       addAccents(0xffc98b, 1.2, [[-4.6, 1.5, 0]]);
     } else if (this.currentVenueId === 'brick_pool_hall') {
-      addAccents(0xff8e5c, 1.65, [
+      for (const [sx, sy, sz] of [
         [1.2, 1.2, -3.7],
         [4.9, 1.2, -0.4],
-      ]);
+      ] as const) {
+        const pt = new THREE.PointLight(0xff8e5c, 1.65, 8.8, 1.5);
+        pt.position.set(sx, sy, sz);
+        this.lightingRoot.add(pt);
+        this.neonAccentLights.push(pt);
+      }
       addAccents(0x52c8ff, 0.85, [[-2.6, 1.4, -3.7]]);
     } else if (this.currentVenueId === 'timber_studio') {
       addAccents(0xfff1d8, 1.25, [
@@ -1354,21 +1696,24 @@ export class LoungeScene {
     this.currentSpec = spec;
     this.currentFeltTheme = feltTheme;
 
+    const prevFeltTheme = this.feltTextureKey.split(':')[1];
     this.disposeGroup(this.tableRoot);
     this.disposeGroup(this.pocketMarkersRoot);
     this.pocketMarkerMeshes.length = 0;
 
     const nextFeltKey = `${spec.mode}:${feltTheme}:${spec.halfL.toFixed(3)}:${spec.halfW.toFixed(3)}`;
+    const feltThemeChanged = prevFeltTheme !== undefined && prevFeltTheme !== feltTheme;
     if (!this.feltTextures || nextFeltKey !== this.feltTextureKey) {
-      if (this.feltTextures) {
-        this.feltTextures.map.dispose();
-        this.feltTextures.normalMap.dispose();
-        this.feltTextures.roughnessMap.dispose();
-        this.feltTextures.bedAoMap.dispose();
-        this.feltTextures.bedPatinaMap.dispose();
+      let cachedFelt = this.feltTextureCache.get(nextFeltKey);
+      if (!cachedFelt) {
+        cachedFelt = createFeltTextures(feltTheme, spec);
+        this.feltTextureCache.set(nextFeltKey, cachedFelt);
       }
-      this.feltTextures = createFeltTextures(feltTheme, spec);
+      this.feltTextures = cachedFelt;
       this.feltTextureKey = nextFeltKey;
+      if (feltThemeChanged) {
+        this.resetClothBurnish();
+      }
     }
     this.rebuildLighting(spec, feltTheme);
     const palette = FELT_PALETTES[feltTheme];
@@ -1409,13 +1754,15 @@ export class LoungeScene {
     const venue = VENUES[this.currentVenueId];
     const walnutMat = new THREE.MeshPhysicalMaterial({
       map: this.walnutTextures.map,
+      normalMap: this.walnutTextures.normalMap,
+      normalScale: new THREE.Vector2(0.065, 0.065),
       roughnessMap: this.walnutTextures.roughnessMap,
       color: new THREE.Color(venue.cabinetTintHex),
       roughness: venue.cabinetRoughness,
       metalness: 0.04,
       clearcoat: 0.38,
       clearcoatRoughness: 0.3,
-      envMapIntensity: 0.72,
+      envMapIntensity: 0.82,
     });
     const featherStripMat = new THREE.MeshStandardMaterial({
       color: 0x22140d,
@@ -1425,18 +1772,25 @@ export class LoungeScene {
 
     const brassMat = new THREE.MeshStandardMaterial({
       color: venue.hardwareHex,
+      normalMap: this.metalNormalMap,
+      normalScale: new THREE.Vector2(0.11, 0.11),
       roughness: venue.hardwareRoughness,
       metalness: venue.hardwareMetalness,
+      envMapIntensity: 1.15,
     });
 
     const darkBrassMat = new THREE.MeshStandardMaterial({
       color: venue.hardwareDarkHex,
+      normalMap: this.metalNormalMap,
+      normalScale: new THREE.Vector2(0.09, 0.09),
       roughness: Math.min(0.6, venue.hardwareRoughness + 0.1),
       metalness: Math.max(0.35, venue.hardwareMetalness - 0.04),
     });
 
     const leatherMat = new THREE.MeshStandardMaterial({
       color: 0x201510,
+      normalMap: this.leatherNormalMap,
+      normalScale: new THREE.Vector2(0.42, 0.42),
       roughness: 0.68,
       metalness: 0.04,
     });
@@ -2027,9 +2381,94 @@ export class LoungeScene {
       this.tableRoot.add(chalk);
     }
 
+    // 8. Mode-matched under-apron billiard props: brass hooks + ash rest stick with spider head (+Z skirt)
+    //    and wooden 15-ball triangle / 9-ball diamond rack hung on foot-apron peg (+X skirt)
+    const restStickLen = Math.min(length * 0.56, 1.32);
+    const restZ = apronHalfZ + 0.022;
+    const restY = -0.185;
+    for (const hx of [-restStickLen * 0.32, restStickLen * 0.32]) {
+      // Keep hooks cleanly clear of the center side pocket bay (|x| > sideGap + 0.06)
+      const safeHx = Math.abs(hx) < sideGap + 0.08 ? Math.sign(hx || 1) * (sideGap + 0.14) : hx;
+      const hookStem = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.036, 8).rotateX(Math.PI / 2), brassMat);
+      hookStem.position.set(safeHx, restY + 0.008, apronHalfZ + 0.008);
+      this.tableRoot.add(hookStem);
+      const hookLip = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.022, 8), brassMat);
+      hookLip.position.set(safeHx, restY + 0.012, restZ + 0.008);
+      this.tableRoot.add(hookLip);
+    }
+    const ashShaftMat = new THREE.MeshStandardMaterial({ color: 0xd8b882, roughness: 0.38 });
+    const restShaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0065, 0.0105, restStickLen, 12).rotateZ(Math.PI / 2),
+      ashShaftMat
+    );
+    restShaft.position.set(0, restY, restZ);
+    this.tableRoot.add(restShaft);
+    // Brass cross/spider rest head at +X end of rest shaft
+    const spiderX = restStickLen * 0.5 + 0.012;
+    const spiderHub = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.024, 10).rotateZ(Math.PI / 2), brassMat);
+    spiderHub.position.set(spiderX, restY, restZ);
+    this.tableRoot.add(spiderHub);
+    for (const ang of [-0.65, 0.65]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.058, 0.006), brassMat);
+      arm.position.set(spiderX + 0.008, restY, restZ);
+      arm.rotation.x = ang;
+      this.tableRoot.add(arm);
+    }
+
+    // Wooden ball rack on foot-end (+X) apron brass peg
+    const pegX = apronHalfX + 0.018;
+    const pegY = -0.115;
+    const rackPeg = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.036, 10).rotateZ(Math.PI / 2), brassMat);
+    rackPeg.position.set(apronHalfX + 0.008, pegY, 0);
+    this.tableRoot.add(rackPeg);
+
+    const rackGroup = new THREE.Group();
+    rackGroup.position.set(pegX + 0.008, pegY, 0);
+    rackGroup.rotation.y = Math.PI / 2;
+    const rackSlatThick = 0.01;
+    const rackDepth = 0.026;
+    if (spec.mode === 'nineBall') {
+      // 9-ball wooden diamond rack hanging from top vertex
+      const sideLen = ballRadius * 6.6;
+      const halfAngle = (32 * Math.PI) / 180;
+      const dx = Math.sin(halfAngle) * sideLen;
+      const dy = Math.cos(halfAngle) * sideLen;
+      for (const [x0, y0, x1, y1] of [
+        [0, 0, -dx, -dy],
+        [0, 0, dx, -dy],
+        [-dx, -dy, 0, -dy * 2],
+        [dx, -dy, 0, -dy * 2],
+      ] as const) {
+        const len = Math.hypot(x1 - x0, y1 - y0);
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(len, rackSlatThick, rackDepth), walnutMat);
+        slat.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0);
+        slat.rotation.z = Math.atan2(y1 - y0, x1 - x0);
+        rackGroup.add(slat);
+      }
+    } else {
+      // 15-ball equilateral wooden triangle rack hanging from apex
+      const triSide = ballRadius * 11.1;
+      const triH = triSide * (Math.sqrt(3) * 0.5);
+      for (const [x0, y0, x1, y1] of [
+        [0, 0, -triSide * 0.5, -triH],
+        [0, 0, triSide * 0.5, -triH],
+        [-triSide * 0.5, -triH, triSide * 0.5, -triH],
+      ] as const) {
+        const len = Math.hypot(x1 - x0, y1 - y0);
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(len, rackSlatThick, rackDepth), walnutMat);
+        slat.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0);
+        slat.rotation.z = Math.atan2(y1 - y0, x1 - x0);
+        rackGroup.add(slat);
+      }
+    }
+    this.tableRoot.add(rackGroup);
+
     // Reset ball meshes so radii match new spec (57.15mm vs 52.50mm)
     this.clearBalls();
     this.ballInHandRing.scale.setScalar(ballRadius / 0.028575);
+
+    // One-shot scene-baked 128x128 PMREM reflection probe (cached per venueId:feltTheme)
+    this.scene.environment = this.bakeOrGetSceneProbe(this.currentVenueId, feltTheme);
   }
 
   private addTableMarkings(spec: TableSpec, lineColor: string): void {
@@ -2365,9 +2804,94 @@ export class LoungeScene {
     this.renderer.setSize(w, h);
   }
 
+  private setLampFixtureOpacity(opacity: number): void {
+    const clamped = Math.max(0, Math.min(1, opacity));
+    if (Math.abs(clamped - this.lastLampOpacity) < 0.004) return;
+    this.lastLampOpacity = clamped;
+    const isTrans = clamped < 0.995;
+    const seen = new Set<THREE.Material>();
+    this.lampFixtureRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mat = obj.material;
+      if (mat instanceof THREE.ShaderMaterial || seen.has(mat)) return;
+      seen.add(mat);
+      mat.transparent = isTrans;
+      mat.opacity = clamped;
+      mat.needsUpdate = true;
+    });
+    for (const coneMat of this.volumetricCones) {
+      coneMat.uniforms.uOpacity.value = this.roomPresenceEnabled ? 0.095 * clamped : 0;
+    }
+  }
+
+  public updateAtmosphere(nowSec: number): void {
+    this.dustMoteUniforms.uTime.value = nowSec;
+    if (!this.roomPresenceEnabled) return;
+
+    if (this.currentVenueId === 'walnut_parlor') {
+      const pulse = 0.95 + 0.035 * Math.sin(nowSec * 2.1) + 0.015 * Math.sin(nowSec * 5.3);
+      for (const m of this.parlorSconceMaterials) m.emissiveIntensity = pulse;
+      if (this.parlorClockMinuteHand && this.parlorClockSecondHand) {
+        const now = new Date();
+        const sec = now.getSeconds() + now.getMilliseconds() * 0.001;
+        const min = now.getMinutes() + sec / 60;
+        this.parlorClockSecondHand.rotation.z = -(sec / 60) * Math.PI * 2;
+        this.parlorClockMinuteHand.rotation.z = -(min / 60) * Math.PI * 2;
+      }
+    } else if (this.currentVenueId === 'brick_pool_hall') {
+      const hum = 0.96 + 0.04 * Math.sin(nowSec * Math.PI * 2 * 1.7);
+      const dip = Math.sin(nowSec * 0.73) > 0.965 ? 0.88 + 0.08 * Math.sin(nowSec * Math.PI * 2 * 19) : 1.0;
+      const level = hum * dip;
+      for (const m of this.neonSignMaterials) {
+        m.color.setScalar(level);
+      }
+      for (const l of this.neonAccentLights) {
+        l.intensity = 1.65 * level;
+      }
+    } else if (this.currentVenueId === 'skyline_loft') {
+      for (let i = 0; i < this.skylineBeaconMats.length; i++) {
+        const wave = 0.5 + 0.5 * Math.sin(nowSec * Math.PI * 2 * 0.45 + i * 2.1);
+        this.skylineBeaconMats[i].opacity = 0.18 + 0.82 * Math.pow(wave, 3);
+      }
+    } else if (this.currentVenueId === 'timber_studio') {
+      const sway = Math.sin(nowSec * Math.PI * 2 * 0.18) * 0.0065;
+      for (const m of this.shojiSwayMaterials) {
+        if (m.map) m.map.offset.x = sway;
+      }
+    }
+  }
+
   public render(): void {
-    // Automatically hide overhead hanging lamp fixture whenever camera rises to high/overhead/Ball-in-Hand views
-    this.lampFixtureRoot.visible = this.camera.position.y < 1.28;
+    // Smooth camera-height lamp fade across 1.18 m -> 1.58 m (replaces hard y < 1.28 pop-off)
+    const fade = Math.max(0, Math.min(1, 1 - (this.camera.position.y - 1.18) / 0.4));
+    this.lampFixtureRoot.visible = fade > 0.01;
+    if (this.lampFixtureRoot.visible) {
+      this.setLampFixtureOpacity(fade);
+    }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  public dispose(): void {
+    this.disposeLighting();
+    this.disposeGroup(this.roomRoot);
+    this.disposeGroup(this.lampFixtureRoot);
+    this.disposeGroup(this.tableRoot);
+    this.disposeGroup(this.pocketMarkersRoot);
+    this.clearBalls();
+    this.dustMotesMesh.geometry.dispose();
+    (this.dustMotesMesh.material as THREE.Material).dispose();
+    for (const set of this.feltTextureCache.values()) {
+      set.map.dispose();
+      set.normalMap.dispose();
+      set.roughnessMap.dispose();
+      set.bedAoMap.dispose();
+      set.bedPatinaMap.dispose();
+    }
+    this.feltTextureCache.clear();
+    for (const rt of this.sceneEnvCache.values()) rt.dispose();
+    this.sceneEnvCache.clear();
+    for (const rt of this.fallbackVenueEnvs.values()) rt.dispose();
+    this.fallbackVenueEnvs.clear();
+    this.sharedPmrem.dispose();
   }
 }

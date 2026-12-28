@@ -421,10 +421,11 @@ function createExactCushionAoMap(spec: TableSpec, theme: FeltTheme): THREE.Canva
       }
 
       const idx = (py * w + px) * 4;
-      // Subtle soft overhead 3-lamp illumination falloff (gently brighter along center lane)
+      // Tournament 3-lamp oval pool-of-light vignette (24% center-to-perimeter falloff)
       const nx = x / spec.halfL;
       const nz = z / spec.halfW;
-      const lampFalloff = 1.0 - 0.045 * (nx * nx * 0.35 + nz * nz * 0.65);
+      const rSq = nx * nx * 0.42 + nz * nz * 0.88;
+      const lampFalloff = Math.max(0.68, 1.0 - 0.24 * rSq);
 
       const ao = Math.min(railAo, pocketAo) * lampFalloff;
       // Blend chromatic shadow tint smoothly as ao gets darker
@@ -448,13 +449,11 @@ function createExactCushionAoMap(spec: TableSpec, theme: FeltTheme): THREE.Canva
   return tex;
 }
 
-function createTablePatinaMap(spec: TableSpec): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+export function drawBaseTablePatina(canvas: HTMLCanvasElement, spec: TableSpec): void {
+  const w = canvas.width;
+  const h = canvas.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   ctx.clearRect(0, 0, w, h);
 
   const headU = ((spec.headStringX + spec.halfL) / spec.length) * w;
@@ -495,6 +494,81 @@ function createTablePatinaMap(spec: TableSpec): THREE.CanvasTexture {
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
   }
+}
+
+export interface BurnishSkidSegment {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  intensity: number;
+}
+
+/**
+ * Stamps subtle phenolic skid streaks and chalk-dust specks onto the 1024x512 bedPatinaMap
+ * once per completed shot (zero mid-shot GPU texture uploads).
+ */
+export function stampClothBurnishMarks(
+  patinaTex: THREE.CanvasTexture,
+  spec: TableSpec,
+  strikeOrigin: { x: number; z: number; chalkIntensity: number } | null,
+  skidSegments: readonly BurnishSkidSegment[]
+): void {
+  const canvas = patinaTex.image as HTMLCanvasElement | undefined;
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  const toPx = (x: number, z: number): [number, number] => [
+    ((x + spec.halfL) / spec.length) * w,
+    ((z + spec.halfW) / spec.width) * h,
+  ];
+
+  let touched = false;
+  if (strikeOrigin && strikeOrigin.chalkIntensity > 0.02) {
+    const [cx, cy] = toPx(strikeOrigin.x, strikeOrigin.z);
+    const alpha = Math.min(0.1, 0.045 + strikeOrigin.chalkIntensity * 0.055);
+    const g = ctx.createRadialGradient(cx, cy, 0.5, cx, cy, 7.5);
+    g.addColorStop(0, `rgba(110, 182, 238, ${alpha.toFixed(3)})`);
+    g.addColorStop(0.55, `rgba(145, 205, 246, ${(alpha * 0.45).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(110, 182, 238, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+    touched = true;
+  }
+
+  for (let i = 0; i < skidSegments.length; i++) {
+    const seg = skidSegments[i];
+    const [x0, y0] = toPx(seg.x0, seg.z0);
+    const [x1, y1] = toPx(seg.x1, seg.z1);
+    if (Math.hypot(x1 - x0, y1 - y0) < 1.2) continue;
+    const alpha = Math.min(0.13, 0.045 + seg.intensity * 0.085);
+    const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+    grad.addColorStop(0, `rgba(236, 246, 248, ${alpha.toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(236, 246, 248, 0)');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    touched = true;
+  }
+
+  if (touched) {
+    patinaTex.needsUpdate = true;
+  }
+}
+
+function createTablePatinaMap(spec: TableSpec): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 512;
+  drawBaseTablePatina(canvas, spec);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -503,9 +577,83 @@ function createTablePatinaMap(spec: TableSpec): THREE.CanvasTexture {
   return tex;
 }
 
+function heightFieldToSobelNormalMap(
+  heightField: Float32Array,
+  size: number,
+  strength: number
+): THREE.CanvasTexture {
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = size;
+  nCanvas.height = size;
+  const ctx = nCanvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const at = (x: number, y: number): number => {
+    const wx = ((x % size) + size) % size;
+    const wy = ((y % size) + size) % size;
+    return heightField[wy * size + wx];
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = at(x - 1, y - 1);
+      const l = at(x - 1, y);
+      const bl = at(x - 1, y + 1);
+      const tr = at(x + 1, y - 1);
+      const r = at(x + 1, y);
+      const br = at(x + 1, y + 1);
+      const t = at(x, y - 1);
+      const b = at(x, y + 1);
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const len = Math.hypot(dx, dy, 1);
+      const idx = (y * size + x) * 4;
+      img.data[idx] = Math.round(((-dx / len) * 0.5 + 0.5) * 255);
+      img.data[idx + 1] = Math.round(((-dy / len) * 0.5 + 0.5) * 255);
+      img.data[idx + 2] = Math.round(((1 / len) * 0.5 + 0.5) * 255);
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(nCanvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createPebbledLeatherNormalMap(): THREE.CanvasTexture {
+  const size = 256;
+  const hf = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const pebble = tileableValueNoise(u, v, 36, 9103);
+      const micro = tileableValueNoise(u, v, 96, 9209);
+      const ridge = 1 - Math.abs(pebble * 2 - 1);
+      hf[y * size + x] = ridge * 0.75 + micro * 0.25;
+    }
+  }
+  return heightFieldToSobelNormalMap(hf, size, 1.35);
+}
+
+export function createBrushedMetalNormalMap(): THREE.CanvasTexture {
+  const size = 128;
+  const hf = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const rowWave = tileableValueNoise(0.25, y / size, 64, 5407);
+    for (let x = 0; x < size; x++) {
+      const streak = tileableValueNoise(x / size, y / size, 16, 5419);
+      hf[y * size + x] = rowWave * 0.72 + streak * 0.28;
+    }
+  }
+  return heightFieldToSobelNormalMap(hf, size, 0.85);
+}
+
 export function createWalnutTexture(): {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
 } {
   const width = 512;
   const height = 512;
@@ -568,7 +716,23 @@ export function createWalnutTexture(): {
   roughnessMap.wrapS = THREE.RepeatWrapping;
   roughnessMap.wrapT = THREE.RepeatWrapping;
 
-  return { map, roughnessMap };
+  // Smooth French-polished cathedral grain + delicate wood-pore normal map (256x256)
+  const nSize = 256;
+  const woodHf = new Float32Array(nSize * nSize);
+  for (let y = 0; y < nSize; y++) {
+    const wy = (y / nSize) * height;
+    const wave =
+      Math.sin(wy * 0.045) * 0.5 +
+      Math.sin(wy * 0.13 + 1.4) * 0.3 +
+      Math.sin(wy * 0.31 + 0.5) * 0.2;
+    for (let x = 0; x < nSize; x++) {
+      const pore = tileableValueNoise(x / nSize, y / nSize, 48, 8893);
+      woodHf[y * nSize + x] = wave * 0.55 + pore * 0.22;
+    }
+  }
+  const normalMap = heightFieldToSobelNormalMap(woodHf, nSize, 0.55);
+
+  return { map, roughnessMap, normalMap };
 }
 
 export function createHardwoodFloorTexture(): THREE.CanvasTexture {
@@ -1378,17 +1542,30 @@ export function createShojiTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createScoreboardTexture(): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 320;
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d')!;
+export interface BroadcastScoreboardState {
+  p0Name: string;
+  p1Name: string;
+  p0Score: number | string;
+  p1Score: number | string;
+  p0Frames: number;
+  p1Frames: number;
+  raceTo: number;
+  activePlayer: 0 | 1;
+  currentBreak?: number;
+}
+
+export function drawScoreboardCanvas(
+  c: HTMLCanvasElement,
+  state?: BroadcastScoreboardState
+): void {
+  const w = c.width;
+  const h = c.height;
+  const ctx = c.getContext('2d');
+  if (!ctx) return;
+
   ctx.fillStyle = '#090e16';
   ctx.fillRect(0, 0, w, h);
 
-  // Broadcast gold top header bar
   const hdr = ctx.createLinearGradient(0, 0, w, 0);
   hdr.addColorStop(0, '#162033');
   hdr.addColorStop(0.5, '#253552');
@@ -1401,42 +1578,60 @@ export function createScoreboardTexture(): THREE.CanvasTexture {
   ctx.strokeRect(8, 8, w - 16, h - 16);
 
   ctx.fillStyle = '#e8c474';
-  ctx.font = '800 28px -apple-system, sans-serif';
+  ctx.font = '800 26px -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('WORLD CHAMPIONSHIP  ·  CRUCIBLE ARENA  ·  TABLE 1', w * 0.5, 42);
+  const brkSuffix = state?.currentBreak && state.currentBreak > 0 ? `  ·  BREAK ${state.currentBreak}` : '';
+  ctx.fillText(`WORLD CHAMPIONSHIP  ·  CRUCIBLE ARENA${brkSuffix}`, w * 0.5, 42);
 
-  // Two player score modules + center frame badge
+  // Player score modules + active turn gold highlight border
   ctx.fillStyle = '#111a29';
-  ctx.fillRect(36, 98, 360, 144);
-  ctx.fillRect(w - 396, 98, 360, 144);
+  ctx.fillRect(36, 96, 356, 156);
+  ctx.fillRect(w - 392, 96, 356, 156);
+  if (state) {
+    ctx.strokeStyle = '#f5cf56';
+    ctx.lineWidth = 3;
+    if (state.activePlayer === 0) ctx.strokeRect(36, 96, 356, 156);
+    else ctx.strokeRect(w - 392, 96, 356, 156);
+  }
+
   ctx.fillStyle = '#1b273c';
-  ctx.fillRect(422, 114, 180, 112);
+  ctx.fillRect(410, 106, 204, 136);
 
   ctx.fillStyle = '#9bb2d4';
   ctx.font = '700 22px -apple-system, sans-serif';
-  ctx.fillText('PLAYER 1', 216, 134);
-  ctx.fillText('OPPONENT', w - 216, 134);
+  ctx.fillText((state?.p0Name ?? 'PLAYER 1').slice(0, 16), 214, 128);
+  ctx.fillText((state?.p1Name ?? 'OPPONENT').slice(0, 16), w - 214, 128);
 
   ctx.fillStyle = '#f2f7ff';
-  ctx.font = '800 68px -apple-system, sans-serif';
-  ctx.fillText('LIVE', 216, 198);
-  ctx.fillText('TV', w - 216, 198);
+  ctx.font = '800 66px -apple-system, sans-serif';
+  ctx.fillText(String(state?.p0Score ?? 0), 214, 198);
+  ctx.fillText(String(state?.p1Score ?? 0), w - 214, 198);
 
   ctx.fillStyle = '#e8c474';
-  ctx.font = '800 22px -apple-system, sans-serif';
-  ctx.fillText('FINAL SESSION', w * 0.5, 152);
+  ctx.font = '800 20px -apple-system, sans-serif';
+  const frameTitle = state && state.raceTo > 1 ? `FRAMES (${state.raceTo * 2 - 1})` : 'FRAMES';
+  ctx.fillText(frameTitle, w * 0.5, 134);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 42px -apple-system, sans-serif';
+  ctx.fillText(state ? `${state.p0Frames} - ${state.p1Frames}` : '0 - 0', w * 0.5, 180);
   ctx.fillStyle = '#ff5b57';
-  ctx.font = '800 24px -apple-system, sans-serif';
-  ctx.fillText('● ON AIR', w * 0.5, 196);
+  ctx.font = '800 18px -apple-system, sans-serif';
+  ctx.fillText('● LIVE TV', w * 0.5, 222);
 
-  // Subtle LED matrix scanlines
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
   for (let y = 0; y < h; y += 4) ctx.fillRect(0, y, w, 1);
+}
 
+export function createScoreboardTexture(state?: BroadcastScoreboardState): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 320;
+  drawScoreboardCanvas(c, state);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  tex.needsUpdate = true;
   return tex;
 }
 

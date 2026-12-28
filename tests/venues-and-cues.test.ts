@@ -15,6 +15,7 @@ import { DEFAULT_VENUE_ID, sanitizeVenueId, VENUE_LIST, VENUES } from '../src/re
 import { CAREER_TOUR_STOPS } from '../src/match/careerTour';
 import { PhysicsWorld, createBallState } from '../src/physics/PhysicsWorld';
 import { TABLE_SPECS } from '../src/physics/tableSpecs';
+import { migrateAndNormalizeSettings, SETTINGS_KEY } from '../src/GameApp';
 
 describe('Venues & Cue Model Catalog Contracts', () => {
   it('defines all 5 procedural Venues with valid contrast/exposure bounds and sanitizes unknown IDs', () => {
@@ -108,5 +109,61 @@ describe('Venues & Cue Model Catalog Contracts', () => {
     for (const id of ids) {
       expect(id in VENUES).toBe(true);
     }
+  });
+
+  it('migrates leaffish_settings_v2 losslessly to v3, lighting up Room Presence once while preserving explicit v3 opt-outs', () => {
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+
+    // Simulate existing v1.2.5 player with muted SFX, pro_sim preset, skyline_loft, and carbon_revo cue
+    store.set(
+      'leaffish_settings_v2',
+      JSON.stringify({
+        mode: 'snooker',
+        venueId: 'skyline_loft',
+        equippedCues: { ...DEFAULT_EQUIPPED_CUES, poolPlay: 'carbon_revo' },
+        realismPreset: 'pro_sim',
+        soundEnabled: false,
+        ambienceEnabled: false,
+        sensitivity: 1.35,
+        language: 'en',
+      })
+    );
+
+    const migrated = migrateAndNormalizeSettings(mockStorage);
+    expect(migrated.mode).toBe('snooker');
+    expect(migrated.venueId).toBe('skyline_loft');
+    expect(migrated.equippedCues.poolPlay).toBe('carbon_revo');
+    expect(migrated.soundEnabled).toBe(false); // explicit SFX mute preserved!
+    expect(migrated.sensitivity).toBeCloseTo(1.35, 5);
+    expect(migrated.language).toBe('en');
+    // v1.3.0 default-on Room Presence & preset-derived snookerNapMode lit up on one-time migration
+    expect(migrated.ambienceEnabled).toBe(true);
+    expect(migrated.roomPresenceEnabled).toBe(true);
+    expect(migrated.cameraPresenceEnabled).toBe(true);
+    expect(migrated.snookerNapMode).toBe('standard');
+    expect(store.has(SETTINGS_KEY)).toBe(true);
+
+    // Subsequent explicit user opt-outs saved under v3 must NOT be overwritten on reload
+    store.set(
+      SETTINGS_KEY,
+      JSON.stringify({
+        ...migrated,
+        ambienceEnabled: false,
+        roomPresenceEnabled: false,
+        cameraPresenceEnabled: false,
+        snookerNapMode: 'tournament',
+      })
+    );
+    const reloaded = migrateAndNormalizeSettings(mockStorage);
+    expect(reloaded.ambienceEnabled).toBe(false);
+    expect(reloaded.roomPresenceEnabled).toBe(false);
+    expect(reloaded.cameraPresenceEnabled).toBe(false);
+    expect(reloaded.snookerNapMode).toBe('tournament');
   });
 });

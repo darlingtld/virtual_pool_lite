@@ -17,6 +17,7 @@ import type {
   PocketTightnessSetting,
   RaceTarget,
   RealismPreset,
+  SnookerNapMode,
   StrokeMode,
   StrokeStraightnessMode,
   TableConditionPreset,
@@ -875,7 +876,7 @@ export class MenuModal {
               </div>
 
               <div class="menu-section">
-                <label class="sec-label">${zh ? '拟真单项微调（直度 / 巧粉 / 连击 / 光环）' : 'Realism Overrides'}</label>
+                <label class="sec-label">${zh ? '拟真单项微调（直度 / 巧粉 / 顺逆毛 / 连击 / 光环）' : 'Realism Overrides'}</label>
                 <div class="seg-row" data-field="strokeStraightness" style="margin-bottom:6px">
                   <button class="seg-btn ${draft.strokeStraightness === 'off' ? 'active' : ''}" data-val="off">${zh ? '直度:关' : 'Str:Off'}</button>
                   <button class="seg-btn ${draft.strokeStraightness === 'mild' ? 'active' : ''}" data-val="mild">${zh ? '温和' : 'Mild'}</button>
@@ -885,6 +886,11 @@ export class MenuModal {
                   <button class="seg-btn ${draft.chalkWearMode === 'auto' ? 'active' : ''}" data-val="auto">${zh ? '巧粉:自动' : 'Chalk:Auto'}</button>
                   <button class="seg-btn ${draft.chalkWearMode === 'manual' ? 'active' : ''}" data-val="manual">${zh ? '手动(K)' : 'Manual(K)'}</button>
                   <button class="seg-btn ${draft.chalkWearMode === 'manual_steep' ? 'active' : ''}" data-val="manual_steep">${zh ? '严苛磨损' : 'Steep'}</button>
+                </div>
+                <div class="seg-row" data-field="snookerNapMode" style="margin-bottom:6px">
+                  <button class="seg-btn ${draft.snookerNapMode === 'off' ? 'active' : ''}" data-val="off">${zh ? '顺逆毛:关' : 'Nap:Off'}</button>
+                  <button class="seg-btn ${draft.snookerNapMode === 'standard' ? 'active' : ''}" data-val="standard">${zh ? '标准' : 'Std'}</button>
+                  <button class="seg-btn ${draft.snookerNapMode === 'tournament' ? 'active' : ''}" data-val="tournament">${zh ? '赛级' : 'Pro'}</button>
                 </div>
                 <div class="seg-row">
                   <button class="seg-btn ${draft.enforceDoubleHit ? 'active' : ''}" id="m-doublehit">${zh ? '连击:' : 'DblHit:'}${draft.enforceDoubleHit ? (zh ? '判罚' : 'Foul') : (zh ? '仅预警' : 'Warn')}</button>
@@ -906,11 +912,13 @@ export class MenuModal {
                 <input type="range" id="m-sens" min="0.10" max="2.4" step="0.05" value="${draft.sensitivity}" />
               </div>
 
-              <div class="menu-section inline-row">
-                <label class="sec-label">${zh ? '物理音效与球房底噪' : 'Audio & Ambience'}</label>
-                <div style="display:flex;gap:6px">
+              <div class="menu-section">
+                <label class="sec-label">${zh ? '物理音效与空间临场' : 'Audio & Presence'}</label>
+                <div class="seg-row">
                   <button class="seg-btn ${draft.soundEnabled ? 'active' : ''}" id="m-sound">${draft.soundEnabled ? (zh ? '音效:开' : 'SFX:On') : (zh ? '静音' : 'Muted')}</button>
                   <button class="seg-btn ${draft.ambienceEnabled ? 'active' : ''}" id="m-ambience">${draft.ambienceEnabled ? (zh ? '环境音:开' : 'Amb:On') : (zh ? '环境音:关' : 'Amb:Off')}</button>
+                  <button class="seg-btn ${draft.roomPresenceEnabled ? 'active' : ''}" id="m-presence">${draft.roomPresenceEnabled ? (zh ? '空间氛围:开' : 'Atmo:On') : (zh ? '空间氛围:关' : 'Atmo:Off')}</button>
+                  <button class="seg-btn ${draft.cameraPresenceEnabled ? 'active' : ''}" id="m-campresence">${draft.cameraPresenceEnabled ? (zh ? '镜头动感:开' : 'CamMotion:On') : (zh ? '镜头动感:关' : 'CamMotion:Off')}</button>
                 </div>
               </div>
             </div>
@@ -1026,6 +1034,9 @@ export class MenuModal {
             } else if (field === 'chalkWearMode') {
               draft.chalkWearMode = val as ChalkWearMode;
               draft.realismPreset = 'custom';
+            } else if (field === 'snookerNapMode') {
+              draft.snookerNapMode = val as SnookerNapMode;
+              draft.realismPreset = 'custom';
             } else if (field === 'tableCondition') {
               draft.tableCondition = val as TableConditionPreset;
               draft.clothSpeedOverride = null;
@@ -1053,6 +1064,14 @@ export class MenuModal {
       });
       this.root.querySelector('#m-ambience')?.addEventListener('click', () => {
         draft.ambienceEnabled = !draft.ambienceEnabled;
+        render();
+      });
+      this.root.querySelector('#m-presence')?.addEventListener('click', () => {
+        draft.roomPresenceEnabled = !draft.roomPresenceEnabled;
+        render();
+      });
+      this.root.querySelector('#m-campresence')?.addEventListener('click', () => {
+        draft.cameraPresenceEnabled = !draft.cameraPresenceEnabled;
         render();
       });
       this.root.querySelector('#m-brk-alt')?.addEventListener('click', () => {
