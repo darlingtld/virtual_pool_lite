@@ -289,6 +289,94 @@ export function intersectBallRail(
 }
 
 /**
+ * Analytical continuous Time-of-Impact in (0, maxDt) against all CushionGeometry primitives:
+ * straight rail segments, circular jaw knuckles, and pocket-throat bevel segments.
+ * Eliminates discrete substep rail/jaw tunneling on fast banks and thin jaw kisses.
+ */
+export function findEarliestRailJawTOI(
+  x: number,
+  z: number,
+  vx: number,
+  vz: number,
+  radius: number,
+  geom: CushionGeometry,
+  maxDt: number
+): number {
+  let bestT = maxDt;
+
+  // 1. Straight rails & bevel segments (swept infinite-slab crossing + endpoint circle cap for bevels)
+  const segs = geom.segments;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    const vn = vx * s.nx + vz * s.nz;
+    if (vn >= -1e-6) continue; // not approaching front face
+
+    const dist = (x - s.ax) * s.nx + (z - s.az) * s.nz;
+    if (dist <= radius + 1e-7) continue; // already touching/penetrating
+
+    const tHit = (radius - dist) / vn;
+    if (tHit > 1e-6 && tHit < bestT) {
+      const hx = x + vx * tHit;
+      const hz = z + vz * tHit;
+      const abx = s.bx - s.ax;
+      const abz = s.bz - s.az;
+      const abLenSq = abx * abx + abz * abz;
+      if (abLenSq > 1e-12) {
+        const u = ((hx - s.ax) * abx + (hz - s.az) * abz) / abLenSq;
+        if (u >= 0 && u <= 1) {
+          bestT = tHit;
+        }
+      }
+    }
+
+    // Bevel segment endpoints act as point caps of radius `radius`
+    if (s.kind === 'bevel') {
+      const vv = vx * vx + vz * vz;
+      if (vv > 1e-8) {
+        for (let ep = 0; ep < 2; ep++) {
+          const cx = ep === 0 ? s.ax : s.bx;
+          const cz = ep === 0 ? s.az : s.bz;
+          const px = x - cx;
+          const pz = z - cz;
+          const B = px * vx + pz * vz;
+          if (B >= 0) continue;
+          const C = px * px + pz * pz - radius * radius;
+          if (C <= 1e-9) continue;
+          const disc = B * B - vv * C;
+          if (disc < 0) continue;
+          const tCap = (-B - Math.sqrt(disc)) / vv;
+          if (tCap > 1e-6 && tCap < bestT) bestT = tCap;
+        }
+      }
+    }
+  }
+
+  // 2. Circular jaw arcs (exact quadratic circle-circle TOI with sumR = radius + jaw.radius)
+  const jaws = geom.jaws;
+  const vv = vx * vx + vz * vz;
+  if (vv > 1e-8) {
+    for (let i = 0; i < jaws.length; i++) {
+      const jaw = jaws[i];
+      const sumR = radius + jaw.radius;
+      const px = x - jaw.cx;
+      const pz = z - jaw.cz;
+      const B = px * vx + pz * vz;
+      if (B >= 0) continue;
+      const C = px * px + pz * pz - sumR * sumR;
+      if (C <= 1e-9) continue;
+      const disc = B * B - vv * C;
+      if (disc < 0) continue;
+      const tJaw = (-B - Math.sqrt(disc)) / vv;
+      if (tJaw > 1e-6 && tJaw < bestT) {
+        bestT = tJaw;
+      }
+    }
+  }
+
+  return bestT;
+}
+
+/**
  * Returns pocket index (0..5) if ball center has crossed into the pocket drop circle, else -1.
  */
 export function isBallOverDrop(x: number, z: number, spec: TableSpec): number {

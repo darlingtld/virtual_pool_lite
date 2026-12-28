@@ -69,7 +69,7 @@ export class AIPlayer {
     this.elapsed += dt;
 
     if (this.searchJob && !this.searchJob.done) {
-      this.searchJob.stepBudgetMs(4);
+      this.searchJob.stepBudgetMs(2);
     }
 
     if (this.searchJob && this.searchJob.done && !this.plannedShot) {
@@ -145,6 +145,7 @@ export class AIPlayer {
     const yawNoise = (gaussianRandom() * cfg.sigmaDeg * Math.PI) / 180;
     const speedMult = Math.max(0.55, 1 + gaussianRandom() * cfg.sigmaPct);
     return {
+      ...strike,
       yaw: strike.yaw + yawNoise,
       elevationDeg: strike.elevationDeg,
       speed: Math.max(0.3, Math.min(11.0, strike.speed * speedMult)),
@@ -154,23 +155,34 @@ export class AIPlayer {
   }
 
   /**
-   * Choose an optimal Ball-in-Hand placement for the AI.
+   * Choose an optimal Ball-in-Hand or Opening-Break placement for the AI.
    */
   public chooseCuePlacement(
     balls: BallState[],
     spec: TableSpec,
     zone: 'behind_head_string' | 'd_zone' | 'anywhere',
-    legalTargetIds: number[]
+    legalTargetIds: number[],
+    options?: { isBreakShot?: boolean; difficulty?: AIDifficulty }
   ): { x: number; z: number } {
     const R = spec.ballRadius;
+    const isBreak = Boolean(options?.isBreakShot);
+    const diff = options?.difficulty ?? 'club';
+    const sideSign = Math.random() >= 0.5 ? 1 : -1;
 
     if (zone === 'd_zone') {
-      const candidates = [
-        { x: spec.headStringX - 0.14, z: 0.14 },
-        { x: spec.headStringX - 0.14, z: -0.14 },
-        { x: spec.headStringX - 0.16, z: 0 },
-        { x: spec.headStringX - 0.08, z: 0.2 },
-      ];
+      const candidates = isBreak
+        ? [
+            { x: spec.headStringX - 0.02, z: sideSign * 0.24 },
+            { x: spec.headStringX - 0.04, z: -sideSign * 0.24 },
+            { x: spec.headStringX - 0.12, z: sideSign * 0.16 },
+            { x: spec.headStringX - 0.14, z: 0 },
+          ]
+        : [
+            { x: spec.headStringX - 0.14, z: 0.14 },
+            { x: spec.headStringX - 0.14, z: -0.14 },
+            { x: spec.headStringX - 0.16, z: 0 },
+            { x: spec.headStringX - 0.08, z: 0.2 },
+          ];
       for (const c of candidates) {
         if (isCueInsideBounds(c.x, c.z, balls, spec, zone)) return c;
       }
@@ -178,11 +190,30 @@ export class AIPlayer {
     }
 
     if (zone === 'behind_head_string') {
-      const candidates = [
-        { x: spec.headStringX - 0.1, z: 0 },
-        { x: spec.headStringX - 0.12, z: 0.18 },
-        { x: spec.headStringX - 0.12, z: -0.18 },
-      ];
+      let preferredZ = 0;
+      if (isBreak) {
+        if (diff === 'novice') {
+          preferredZ = sideSign * 0.03;
+        } else if (diff === 'club') {
+          preferredZ = sideSign * 0.12;
+        } else if (spec.mode === 'nineBall') {
+          preferredZ = sideSign * 0.21;
+        } else {
+          preferredZ = sideSign * 0.15;
+        }
+      }
+      const candidates = isBreak
+        ? [
+            { x: spec.headStringX - 0.08, z: preferredZ },
+            { x: spec.headStringX - 0.08, z: -preferredZ },
+            { x: spec.headStringX - 0.12, z: sideSign * 0.14 },
+            { x: spec.headStringX - 0.1, z: 0 },
+          ]
+        : [
+            { x: spec.headStringX - 0.1, z: 0 },
+            { x: spec.headStringX - 0.12, z: 0.18 },
+            { x: spec.headStringX - 0.12, z: -0.18 },
+          ];
       for (const c of candidates) {
         if (isCueInsideBounds(c.x, c.z, balls, spec, zone)) return c;
       }

@@ -56,4 +56,46 @@ describe('ShotPlanner AI potting accuracy', () => {
       expect(events.pottedBalls.some((p) => p.ballId === 1)).toBe(true);
     });
   }
+
+  it('plans a 1-rail cross-bank pot when direct pockets are blocked (Club/Pro/Master)', () => {
+    const spec = TABLE_SPECS.nineBall;
+    const R = spec.ballRadius;
+    const world = new PhysicsWorld(spec);
+    // Object ball near top rail, direct bottom side pocket blocked by 8-ball, cross-bank into bottom side pocket open
+    world.reset([
+      createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -0.32, z: 0.22, radius: R }),
+      createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xf4c542, x: 0.04, z: -0.35, radius: R }),
+      createBallState({ id: 8, number: 8, kind: 'eight', colorHex: 0x181818, x: 0.02, z: 0.22, radius: R }),
+    ]);
+
+    const planner = new ShotPlanner();
+    const planned = planner.planShotSync(world, 'nineBall', 'pro', [1], false);
+    expect(planned.targetBallId).toBe(1);
+
+    world.applyCueStrike(0, planned.strike);
+    const ev = world.simulateUntilRest(3600, FIXED_DT);
+    expect(ev.cueBallScratched).toBe(false);
+    expect(ev.firstContactBallId).toBe(1);
+  });
+
+  it('escapes a Snooker behind a baulk color via 3-ray 1.38R L-block kick fan without fouling', () => {
+    const spec = TABLE_SPECS.snooker;
+    const R = spec.ballRadius;
+    const world = new PhysicsWorld(spec);
+    world.reset([
+      createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -1.25, z: 0, radius: R }),
+      createBallState({ id: 18, number: 4, kind: 'brown', colorHex: 0x8b4513, points: 4, x: -0.82, z: 0, radius: R }),
+      createBallState({ id: 1, number: 1, kind: 'red', colorHex: 0xc92a2a, points: 1, x: 0.65, z: 0, radius: R }),
+    ]);
+
+    const planner = new ShotPlanner();
+    const planned = planner.planShotSync(world, 'snooker', 'pro', [1], false);
+    expect(planned.kind).toBe('kick');
+
+    world.applyCueStrike(0, planned.strike);
+    const ev = world.simulateUntilRest(3600, FIXED_DT);
+    expect(ev.cueBallScratched).toBe(false);
+    expect(ev.firstContactBallId).toBe(1);
+    expect(ev.allCushionContacts.has(0)).toBe(true);
+  });
 });

@@ -383,6 +383,7 @@ export class MenuModal {
           draft.realismPreset = preset;
           draft.strokeStraightness = bundle.strokeStraightness;
           draft.chalkWearMode = bundle.chalkWearMode;
+          draft.snookerNapMode = bundle.snookerNapMode;
           draft.enforceDoubleHit = bundle.enforceDoubleHit;
           draft.showTargetHalos = bundle.showTargetHalos;
           draft.aimAssist = clampAimAssistForPreset(draft.aimAssist, preset);
@@ -1013,6 +1014,7 @@ export class MenuModal {
               draft.realismPreset = preset;
               draft.strokeStraightness = bundle.strokeStraightness;
               draft.chalkWearMode = bundle.chalkWearMode;
+              draft.snookerNapMode = bundle.snookerNapMode;
               draft.enforceDoubleHit = bundle.enforceDoubleHit;
               draft.showTargetHalos = bundle.showTargetHalos;
               draft.aimAssist = clampAimAssistForPreset(draft.aimAssist, preset);

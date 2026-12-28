@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import type { AimAssistLevel, CueStrike } from '../types/game';
-import { PhysicsWorld } from '../physics/PhysicsWorld';
+import { FIXED_DT, PhysicsWorld } from '../physics/PhysicsWorld';
 
 export interface AimPreviewInfo {
   firstContactBallId: number | null;
   predictedPocketIndex: number | null;
 }
+
+const MAX_LINE_PTS = 300;
 
 export class AimAssistOverlay {
   public readonly group = new THREE.Group();
@@ -13,9 +15,17 @@ export class AimAssistOverlay {
   private readonly cueLine: THREE.Line;
   private readonly targetLine: THREE.Line;
   private readonly cueDeflectLine: THREE.Line;
+  private readonly cuePosBuf = new Float32Array(MAX_LINE_PTS * 3);
+  private readonly targetPosBuf = new Float32Array(MAX_LINE_PTS * 3);
+  private readonly deflectPosBuf = new Float32Array(MAX_LINE_PTS * 3);
+  private cuePtCount = 0;
+  private targetPtCount = 0;
+  private deflectPtCount = 0;
+
   private readonly ghostRing: THREE.Mesh;
   private readonly ghostSphere: THREE.Mesh;
 
+  private scratchSim: PhysicsWorld | null = null;
   private lastSignature = '';
   private lastInfo: AimPreviewInfo = { firstContactBallId: null, predictedPocketIndex: null };
 
@@ -36,9 +46,9 @@ export class AimAssistOverlay {
       opacity: 0.65,
     });
 
-    this.cueLine = new THREE.Line(new THREE.BufferGeometry(), cueMat);
-    this.targetLine = new THREE.Line(new THREE.BufferGeometry(), targetMat);
-    this.cueDeflectLine = new THREE.Line(new THREE.BufferGeometry(), deflectMat);
+    this.cueLine = this.createDynamicLine(this.cuePosBuf, cueMat);
+    this.targetLine = this.createDynamicLine(this.targetPosBuf, targetMat);
+    this.cueDeflectLine = this.createDynamicLine(this.deflectPosBuf, deflectMat);
 
     const ringGeom = new THREE.RingGeometry(0.025, 0.029, 32);
     ringGeom.rotateX(-Math.PI / 2);
@@ -72,6 +82,38 @@ export class AimAssistOverlay {
     this.group.visible = false;
   }
 
+  private createDynamicLine(buf: Float32Array, mat: THREE.LineBasicMaterial): THREE.Line {
+    const geom = new THREE.BufferGeometry();
+    const attr = new THREE.BufferAttribute(buf, 3);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geom.setAttribute('position', attr);
+    geom.setDrawRange(0, 0);
+    const line = new THREE.Line(geom, mat);
+    line.frustumCulled = false;
+    return line;
+  }
+
+  private pushPt(buf: Float32Array, count: number, x: number, y: number, z: number): number {
+    if (count >= MAX_LINE_PTS) return count;
+    const base = count * 3;
+    buf[base] = x;
+    buf[base + 1] = y;
+    buf[base + 2] = z;
+    return count + 1;
+  }
+
+  private commitLine(line: THREE.Line, count: number): void {
+    if (count < 2) {
+      line.visible = false;
+      line.geometry.setDrawRange(0, 0);
+      return;
+    }
+    line.visible = true;
+    const attr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
+    attr.needsUpdate = true;
+    line.geometry.setDrawRange(0, count);
+  }
+
   public setVisible(visible: boolean): void {
     this.group.visible = visible;
   }
@@ -97,7 +139,7 @@ export class AimAssistOverlay {
     this.group.visible = true;
 
     // Cache check to avoid re-running rollout when camera/aim is stationary
-    const sig = `${level}:${strike.cueType ?? ''}:${strike.cueModelId ?? ''}:${cue.x.toFixed(5)},${cue.z.toFixed(5)}:${strike.yaw.toFixed(6)}:${strike.elevationDeg.toFixed(2)}:${strike.speed.toFixed(2)}:${strike.tipX.toFixed(3)}:${strike.tipY.toFixed(3)}`;
+    const sig = `${level}:${strike.cueType ?? ''}:${strike.cueModelId ?? ''}:${(strike.safeTipRadius ?? 0.78).toFixed(3)}:${strike.enforceDoubleHit ? 1 : 0}:${cue.x.toFixed(5)},${cue.z.toFixed(5)}:${strike.yaw.toFixed(6)}:${strike.elevationDeg.toFixed(2)}:${strike.speed.toFixed(3)}:${strike.tipX.toFixed(3)}:${strike.tipY.toFixed(3)}`;
     if (sig === this.lastSignature) {
       this.applyLegalityColors(this.lastInfo.firstContactBallId, legalTargetIds);
       return this.lastInfo;
@@ -109,71 +151,77 @@ export class AimAssistOverlay {
     this.ghostRing.scale.setScalar(scaleR);
     this.ghostSphere.scale.setScalar(scaleR);
 
-    const previewSpeed = Math.max(0.55, Math.min(8.6, strike.speed > 0.3 ? strike.speed : 2.6));
-    const sim = world.clone();
+    if (!this.scratchSim || this.scratchSim.spec !== world.spec) {
+      this.scratchSim = new PhysicsWorld(world.spec, world.geometry);
+    }
+    const sim = this.scratchSim;
+    sim.copyStateFrom(world);
+
+    const previewSpeed = strike.speed > 0.05 ? strike.speed : 2.6;
     sim.applyCueStrike(0, {
       ...strike,
       speed: previewSpeed,
+      deterministicPreview: true,
     });
 
     const lineY = 0.004;
-    const cueBeforePts: THREE.Vector3[] = [new THREE.Vector3(cue.x, lineY, cue.z)];
-    const cueAfterPts: THREE.Vector3[] = [];
-    const targetPts: THREE.Vector3[] = [];
+    this.cuePtCount = 0;
+    this.targetPtCount = 0;
+    this.deflectPtCount = 0;
+    this.cuePtCount = this.pushPt(this.cuePosBuf, this.cuePtCount, cue.x, lineY, cue.z);
 
     let firstBallId: number | null = null;
     let contactPos: { x: number; z: number } | null = null;
     let predictedPocket: number | null = null;
-    let targetRailBounces = 0;
+    let targetRailBouncesBase = 0;
     let cueAfterSteps = 0;
     let targetSteps = 0;
 
-    const dt = 1 / 120;
-    const maxSteps = level === 'full' ? 220 : 120;
+    // Exact 240Hz Trajectory Parity with live PhysicsWorld.step(FIXED_DT)
+    const maxSteps = level === 'full' ? 440 : 240;
 
     for (let step = 0; step < maxSteps; step++) {
-      const stepImpacts = sim.step(dt);
+      sim.step(FIXED_DT, { headless: true });
       const sCue = sim.getCueBall();
       if (!sCue) break;
 
       const ev = sim.getShotEvents();
       if (firstBallId === null && ev.firstContactBallId !== null) {
         firstBallId = ev.firstContactBallId;
-        // Exact TOI contact point (zero post-bounce frame drift!)
         const exactPos = ev.firstContactCuePos ?? { x: sCue.x, z: sCue.z };
         contactPos = exactPos;
-        cueBeforePts.push(new THREE.Vector3(exactPos.x, lineY, exactPos.z));
-        cueAfterPts.push(new THREE.Vector3(exactPos.x, lineY, exactPos.z));
+        const elevBeforeY = Math.max(lineY, sCue.y - R + lineY);
+        this.cuePtCount = this.pushPt(this.cuePosBuf, this.cuePtCount, exactPos.x, elevBeforeY, exactPos.z);
+        this.deflectPtCount = this.pushPt(this.deflectPosBuf, this.deflectPtCount, exactPos.x, elevBeforeY, exactPos.z);
 
         const tb = sim.getBallById(firstBallId);
         if (tb) {
-          targetPts.push(new THREE.Vector3(tb.x, lineY, tb.z));
+          targetRailBouncesBase = sim.getRailBounceCount(firstBallId);
+          this.targetPtCount = this.pushPt(this.targetPosBuf, this.targetPtCount, tb.x, lineY, tb.z);
         }
       } else if (firstBallId === null) {
-        if (step % 2 === 0 && sCue.active && !sCue.pocketed) {
-          cueBeforePts.push(new THREE.Vector3(sCue.x, lineY, sCue.z));
+        if (step % 4 === 0 && sCue.active && !sCue.pocketed) {
+          const yVis = Math.max(lineY, sCue.y - R + lineY);
+          this.cuePtCount = this.pushPt(this.cuePosBuf, this.cuePtCount, sCue.x, yVis, sCue.z);
         }
         // In ghost-only mode, stop at first cushion if no ball hit yet
         if (level === 'ghost' && ev.allCushionContacts.has(0)) {
-          cueBeforePts.push(new THREE.Vector3(sCue.x, lineY, sCue.z));
+          this.cuePtCount = this.pushPt(this.cuePosBuf, this.cuePtCount, sCue.x, lineY, sCue.z);
           break;
         }
       } else {
-        // Post-contact tracking
-        if (level === 'full' && cueAfterSteps < 34 && sCue.active && !sCue.pocketed) {
-          if (step % 2 === 0) {
-            cueAfterPts.push(new THREE.Vector3(sCue.x, lineY, sCue.z));
+        // Post-contact tracking at 240Hz (68 steps = 0.283s, matching 34 steps @ 120Hz)
+        if (level === 'full' && cueAfterSteps < 68 && sCue.active && !sCue.pocketed) {
+          if (step % 4 === 0) {
+            const yVis = Math.max(lineY, sCue.y - R + lineY);
+            this.deflectPtCount = this.pushPt(this.deflectPosBuf, this.deflectPtCount, sCue.x, yVis, sCue.z);
           }
           cueAfterSteps++;
         }
 
         const tb = sim.getBallById(firstBallId);
         if (tb) {
-          for (const imp of stepImpacts) {
-            if (imp.ballA === firstBallId && (imp.type === 'cushion' || imp.type === 'jaw')) {
-              targetRailBounces++;
-            }
-          }
+          const targetRailBounces = sim.getRailBounceCount(firstBallId) - targetRailBouncesBase;
           if (predictedPocket === null && (tb.pocketed || tb.y < R * 0.72)) {
             let pIdx = tb.pocketIndex;
             if (pIdx < 0) {
@@ -189,29 +237,29 @@ export class AimAssistOverlay {
             if (pIdx >= 0) {
               predictedPocket = pIdx;
               const p = world.spec.pockets[pIdx];
-              targetPts.push(new THREE.Vector3(p.dropX, lineY, p.dropZ));
+              this.targetPtCount = this.pushPt(this.targetPosBuf, this.targetPtCount, p.dropX, lineY, p.dropZ);
             }
           } else if (predictedPocket === null && tb.active && !tb.pocketed) {
-            const maxTargetSteps = level === 'full' ? 115 : 22;
+            const maxTargetSteps = level === 'full' ? 230 : 44;
             if (targetSteps < maxTargetSteps && targetRailBounces <= (level === 'full' ? 1 : 0)) {
-              if (step % 2 === 0) {
-                targetPts.push(new THREE.Vector3(tb.x, lineY, tb.z));
+              if (step % 4 === 0) {
+                this.targetPtCount = this.pushPt(this.targetPosBuf, this.targetPtCount, tb.x, lineY, tb.z);
               }
               targetSteps++;
             }
           }
         }
 
-        if (level === 'ghost' && targetSteps >= 22) break;
-        if (predictedPocket !== null && cueAfterSteps >= 34) break;
+        if (level === 'ghost' && targetSteps >= 44) break;
+        if (predictedPocket !== null && cueAfterSteps >= 68) break;
       }
 
       if (sim.isAtRest()) break;
     }
 
-    this.updateLineGeometry(this.cueLine, cueBeforePts);
-    this.updateLineGeometry(this.targetLine, targetPts);
-    this.updateLineGeometry(this.cueDeflectLine, level === 'full' ? cueAfterPts : []);
+    this.commitLine(this.cueLine, this.cuePtCount);
+    this.commitLine(this.targetLine, this.targetPtCount);
+    this.commitLine(this.cueDeflectLine, level === 'full' ? this.deflectPtCount : 0);
 
     if (contactPos) {
       this.ghostRing.visible = true;
@@ -257,14 +305,4 @@ export class AimAssistOverlay {
     }
   }
 
-  private updateLineGeometry(line: THREE.Line, pts: THREE.Vector3[]): void {
-    line.geometry.dispose();
-    if (pts.length < 2) {
-      line.visible = false;
-      line.geometry = new THREE.BufferGeometry();
-      return;
-    }
-    line.visible = true;
-    line.geometry = new THREE.BufferGeometry().setFromPoints(pts);
-  }
 }

@@ -310,8 +310,8 @@ export const CORE_DRILLS: DrillDefinition[] = [
         initialYaw: yawTo(cueX, cueZ, obX, obZ),
         targetZone: null,
         preferredCue: 'play_cue',
-        tipHintZh: '提示：击打目标球碰顶库反弹进中下中袋，中等力度最吃库',
-        tipHintEn: 'Tip: Bank the object ball off the top rail into the bottom side pocket',
+        tipHintZh: '提示：击打目标球碰顶库翻进下中袋——中等力度走标准镜像线，大力发力库边压入反弹角会变短',
+        tipHintEn: 'Tip: Bank off the top rail into the bottom side pocket — medium pace tracks the mirror line; power strokes compress the nose and bank shorter',
       };
     },
   },
@@ -342,9 +342,9 @@ export const CORE_DRILLS: DrillDefinition[] = [
         initialYaw: yawTo(cueX, cueZ, targetX, targetZ),
         targetZone: null,
         preferredCue: 'jump_cue',
-        preferredElevationDeg: 34,
-        tipHintZh: '提示：已自动配备跳球杆并抬杆至 34°，中心击球干脆发力即可跃过 7 号球！',
-        tipHintEn: 'Tip: Jump Cue equipped at 34° elevation — strike crisply through center to hop the 7-Ball!',
+        preferredElevationDeg: 26,
+        tipHintZh: '提示：已自动配备跳球杆并抬杆至 26°，中心击球中等偏脆力度（约 55%–68%）跃过 7 号球稳落台面！',
+        tipHintEn: 'Tip: Jump Cue equipped at 26° elevation — deliver a crisp medium (~55%–68%) center stroke to clear the 7-Ball cleanly!',
       };
     },
   },

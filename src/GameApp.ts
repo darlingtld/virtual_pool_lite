@@ -103,10 +103,13 @@ const DEFAULT_SETTINGS: GameSettings = {
   showTargetHalos: true,
   enforceDoubleHit: false,
   strokeMode: 'vp4_stroke',
+  snookerNapMode: 'off',
   aimAssist: 'full',
   sensitivity: 1.0,
   soundEnabled: true,
   ambienceEnabled: false,
+  roomPresenceEnabled: true,
+  cameraPresenceEnabled: true,
   language: 'zh',
 };
 const DEFAULT_STATS: PlayerStats = createDefaultStats();
@@ -510,7 +513,8 @@ export class GameApp {
       this.settings.mode,
       this.settings.tableCondition,
       this.settings.clothSpeedOverride,
-      this.settings.pocketTightnessOverride
+      this.settings.pocketTightnessOverride,
+      this.settings.snookerNapMode
     );
   }
 
@@ -667,7 +671,8 @@ export class GameApp {
     const conditionChanged =
       next.tableCondition !== this.settings.tableCondition ||
       next.clothSpeedOverride !== this.settings.clothSpeedOverride ||
-      next.pocketTightnessOverride !== this.settings.pocketTightnessOverride;
+      next.pocketTightnessOverride !== this.settings.pocketTightnessOverride ||
+      next.snookerNapMode !== this.settings.snookerNapMode;
     this.settings = {
       ...next,
       venueId: nextVenue,
@@ -1854,7 +1859,8 @@ export class GameApp {
           this.world.balls,
           this.world.spec,
           ballInHand,
-          this.engine.getLegalTargetIds(this.world.balls)
+          this.engine.getLegalTargetIds(this.world.balls),
+          { isBreakShot: this.isBreakShotFlag, difficulty: this.settings.aiDifficulty }
         );
         placeCueBall(this.world.balls, spot.x, spot.z, this.world.spec);
       }
@@ -2202,12 +2208,12 @@ export class GameApp {
     const legalTargetSet = new Set<number>(hud.legalTargetIds);
     const showAim = this.phase === 'AIMING' || this.phase === 'STROKE';
     if (showAim) {
-      const activePower =
-        this.controller.state.isCharging || this.controller.state.isStroking
-          ? Math.max(0.2, this.controller.state.chargeRatio)
-          : this.settings.strokeMode === 'vp4_stroke'
-            ? Math.min(this.controller.state.powerLimit, DEFAULT_NORMAL_POWER)
-            : this.controller.state.powerLimit;
+      const activeCueModel = this.getActiveCueModelId();
+      const activePower = this.controller.state.isCharging
+        ? Math.max(0.08, this.controller.state.chargeRatio)
+        : this.settings.strokeMode === 'vp4_stroke'
+          ? Math.min(this.controller.state.powerLimit, DEFAULT_NORMAL_POWER)
+          : this.controller.state.powerLimit;
       const info = this.aimAssist.update(
         this.world,
         {
@@ -2217,7 +2223,13 @@ export class GameApp {
           tipX: this.controller.state.tipX,
           tipY: this.controller.state.tipY,
           cueType: this.activeCue,
-          cueModelId: this.getActiveCueModelId(),
+          cueModelId: activeCueModel,
+          safeTipRadius: computeEffectiveSafeTipRadius(
+            this.chalkLevel,
+            this.activeCue,
+            activeCueModel
+          ),
+          enforceDoubleHit: this.settings.enforceDoubleHit,
         },
         this.settings.aimAssist,
         true,

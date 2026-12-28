@@ -3,6 +3,7 @@ import type {
   GameMode,
   PocketSpec,
   PocketTightnessSetting,
+  SnookerNapMode,
   TableConditionPreset,
   TableSpec,
 } from '../types/game';
@@ -225,11 +226,18 @@ const BASE_SPEC_PARAMS: Record<GameMode, BaseSpecParams> = {
   },
 };
 
+export function resolveSnookerNapLateralCoeff(napMode: SnookerNapMode = 'off'): number {
+  if (napMode === 'tournament') return 0.0012;
+  if (napMode === 'standard') return 0.00085;
+  return 0;
+}
+
 export function resolveTableSpec(
   mode: GameMode,
   condition: TableConditionPreset = 'tournament',
   clothSpeedOverride?: ClothSpeedSetting | null,
-  pocketTightnessOverride?: PocketTightnessSetting | null
+  pocketTightnessOverride?: PocketTightnessSetting | null,
+  snookerNapMode: SnookerNapMode = 'off'
 ): TableSpec {
   const base = BASE_SPEC_PARAMS[mode];
   const halfL = base.length * 0.5;
@@ -316,13 +324,15 @@ export function resolveTableSpec(
     muSlide,
     muRoll,
     napBias: base.napBias,
+    napLateralCoeff: mode === 'snooker' ? resolveSnookerNapLateralCoeff(snookerNapMode) : 0,
     muSpin: base.muSpin,
     muBallBall: base.muBallBall,
+    muCushion: mode === 'snooker' ? 0.14 : 0.2,
     eBall: base.eBall,
     eCushion,
     eJaw,
     eLiner: base.eLiner,
-    cushionHeight: ballRadius * 1.27,
+    cushionHeight: ballRadius * (mode === 'snooker' ? 1.38 : 1.27),
     headStringX: base.headStringX,
     footSpotX: base.footSpotX,
     centerSpotX: 0,

@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { TABLE_SPECS } from '../src/physics/tableSpecs';
-import { createBallState } from '../src/physics/PhysicsWorld';
+import { resolveTableSpec, TABLE_SPECS } from '../src/physics/tableSpecs';
+import { createBallState, FIXED_DT, PhysicsWorld } from '../src/physics/PhysicsWorld';
 import {
   CORE_DRILLS,
   evaluateDrillShot,
   getDrillById,
   startDrillRun,
+  type DrillDefinition,
+  type DrillRunState,
 } from '../src/practice/drills';
 import {
   MAX_SAVED_SETUPS,
@@ -174,5 +176,314 @@ describe('Milestone 3: Practice Sandbox, 10-Step Undo, Saved Setups & 9 Curated 
     expect(pm.recordDrillCompletion(drawDrill.id, true, 0, 'full', 'club')).toBe(2);
     expect(pm.recordDrillCompletion(drawDrill.id, true, 0, 'ghost', 'pro_sim')).toBe(3);
     expect(pm.getDrillStars(drawDrill.id)).toBe(3);
+  });
+
+  it('passes all 9 curated Drills end-to-end with real 240Hz PhysicsWorld rollouts under Pro Sim / Tournament physics', () => {
+    const runShotOnState = (
+      drill: DrillDefinition,
+      state: DrillRunState,
+      world: PhysicsWorld,
+      strike: {
+        yaw: number;
+        elevationDeg: number;
+        speed: number;
+        tipX: number;
+        tipY: number;
+        cueType?: 'play_cue' | 'break_cue' | 'jump_cue';
+      }
+    ): DrillRunState => {
+      world.applyCueStrike(0, {
+        ...strike,
+        cueType: strike.cueType ?? state.currentLayout.preferredCue,
+        enforceDoubleHit: true,
+      });
+      const ev = world.simulateUntilRest(4800, FIXED_DT);
+      const res = evaluateDrillShot(drill, state, ev, world.balls, world.spec);
+      if (res.loadNewLayout) {
+        world.reset(res.nextState.currentLayout.balls);
+      }
+      return res.nextState;
+    };
+
+    const findWinningYaw = (
+      world: PhysicsWorld,
+      baseYaw: number,
+      speed: number,
+      tipX: number,
+      tipY: number,
+      elev: number,
+      cueType: 'play_cue' | 'jump_cue',
+      predicate: (sim: PhysicsWorld) => boolean,
+      spanRad = 0.28,
+      steps = 57
+    ): number => {
+      const scratch = new PhysicsWorld(world.spec, world.geometry);
+      for (let k = 0; k < steps; k++) {
+        const offset = ((k % 2 === 0 ? k / 2 : -Math.ceil(k / 2)) / Math.floor(steps / 2)) * spanRad;
+        const candYaw = baseYaw + offset;
+        scratch.copyStateFrom(world);
+        scratch.applyCueStrike(0, {
+          yaw: candYaw,
+          elevationDeg: elev,
+          speed,
+          tipX,
+          tipY,
+          cueType,
+          enforceDoubleHit: true,
+        });
+        scratch.simulateUntilRest(3600, FIXED_DT, { headless: true });
+        if (predicate(scratch)) return candYaw;
+      }
+      return baseYaw;
+    };
+
+    for (const drill of CORE_DRILLS) {
+      const spec = resolveTableSpec(
+        drill.mode,
+        'tournament',
+        null,
+        null,
+        drill.mode === 'snooker' ? 'standard' : 'off'
+      );
+      let state = startDrillRun(drill, spec);
+      const world = new PhysicsWorld(spec);
+      world.reset(state.currentLayout.balls);
+
+      if (drill.id === 'stun_line') {
+        while (!state.completed) {
+          const zone = state.currentLayout.targetZone!;
+          const yaw = state.currentLayout.initialYaw;
+          let chosenTipY = -0.32;
+          const scratch = new PhysicsWorld(spec, world.geometry);
+          for (let ty = -0.18; ty >= -0.68; ty -= 0.03) {
+            scratch.copyStateFrom(world);
+            scratch.applyCueStrike(0, {
+              yaw,
+              elevationDeg: 3,
+              speed: 2.5,
+              tipX: 0,
+              tipY: ty,
+              cueType: 'play_cue',
+            });
+            scratch.simulateUntilRest(3600, FIXED_DT, { headless: true });
+            const c = scratch.getCueBall()!;
+            if (
+              scratch.getShotEvents().pottedBalls.length > 0 &&
+              !scratch.getShotEvents().cueBallScratched &&
+              Math.hypot(c.x - zone.x, c.z - zone.z) <= zone.radius
+            ) {
+              chosenTipY = ty;
+              break;
+            }
+          }
+          state = runShotOnState(drill, state, world, { yaw, elevationDeg: 3, speed: 2.5, tipX: 0, tipY: chosenTipY });
+        }
+      } else if (drill.id === 'classic_cuts' || drill.id === 'snooker_long') {
+        while (!state.completed) {
+          const ob = world.balls.find((b) => b.id !== 0 && b.active && !b.pocketed)!;
+          const speed = drill.id === 'snooker_long' ? 3.2 : 2.6;
+          const yaw = findWinningYaw(
+            world,
+            state.currentLayout.initialYaw,
+            speed,
+            0,
+            0,
+            3,
+            'play_cue',
+            (sim) =>
+              sim.getShotEvents().pottedBalls.some((p) => p.ballId === ob.id) &&
+              !sim.getShotEvents().cueBallScratched,
+            0.32,
+            81
+          );
+          state = runShotOnState(drill, state, world, { yaw, elevationDeg: 3, speed, tipX: 0, tipY: 0 });
+        }
+      } else if (drill.id === 'draw_position' || drill.id === 'follow_rails' || drill.id === 'side_english') {
+        const zone = state.currentLayout.targetZone!;
+        const ob1 = world.getBallById(1)!;
+        const cue0 = world.getCueBall()!;
+        // Compute exact ghost-ball yaw toward the intended destination pocket for #1
+        const destPocketIdx = drill.id === 'follow_rails' ? 1 : 2; // #5 pots into TM side (1), #4 & #6 into TR corner (2)
+        const pk = spec.pockets[destPocketIdx];
+        const aimPx = destPocketIdx === 1 ? pk.mouthX * 0.5 + pk.dropX * 0.5 : pk.dropX;
+        const aimPz = destPocketIdx === 1 ? pk.mouthZ * 0.5 + pk.dropZ * 0.5 : pk.dropZ;
+        const toPkLen = Math.hypot(aimPx - ob1.x, aimPz - ob1.z);
+        const gx = ob1.x - ((aimPx - ob1.x) / toPkLen) * (2 * spec.ballRadius);
+        const gz = ob1.z - ((aimPz - ob1.z) / toPkLen) * (2 * spec.ballRadius);
+        const ghostYaw = Math.atan2(gz - cue0.z, gx - cue0.x);
+
+        const spinPresets =
+          drill.id === 'draw_position'
+            ? [
+                { speed: 3.1, tipX: 0, tipY: -0.62 },
+                { speed: 3.6, tipX: 0, tipY: -0.66 },
+                { speed: 2.6, tipX: 0, tipY: -0.58 },
+                { speed: 4.1, tipX: 0, tipY: -0.68 },
+              ]
+            : drill.id === 'follow_rails'
+              ? [
+                  { speed: 1.25, tipX: 0, tipY: 0.45 },
+                  { speed: 1.45, tipX: 0, tipY: 0.52 },
+                  { speed: 1.65, tipX: 0, tipY: 0.55 },
+                  { speed: 1.9, tipX: 0.18, tipY: 0.55 },
+                  { speed: 2.2, tipX: 0.25, tipY: 0.58 },
+                ]
+              : [
+                  { speed: 3.0, tipX: 0.68, tipY: -0.1 },
+                  { speed: 2.8, tipX: 0.65, tipY: -0.1 },
+                  { speed: 3.2, tipX: 0.68, tipY: -0.15 },
+                ];
+
+        let bestS1 = { yaw: ghostYaw, ...spinPresets[0] };
+        const check = new PhysicsWorld(spec, world.geometry);
+        outer: for (const spCfg of spinPresets) {
+          const candYaw = findWinningYaw(
+            world,
+            ghostYaw,
+            spCfg.speed,
+            spCfg.tipX,
+            spCfg.tipY,
+            3,
+            'play_cue',
+            (sim) => {
+              const c = sim.getCueBall()!;
+              return (
+                sim.getShotEvents().pottedBalls.some((p) => p.ballId === 1) &&
+                !sim.getShotEvents().cueBallScratched &&
+                Math.hypot(c.x - zone.x, c.z - zone.z) <= zone.radius
+              );
+            },
+            0.07,
+            71
+          );
+          check.copyStateFrom(world);
+          check.applyCueStrike(0, {
+            yaw: candYaw,
+            elevationDeg: 3,
+            speed: spCfg.speed,
+            tipX: spCfg.tipX,
+            tipY: spCfg.tipY,
+            cueType: 'play_cue',
+            enforceDoubleHit: true,
+          });
+          check.simulateUntilRest(4800, FIXED_DT, { headless: true });
+          const c = check.getCueBall()!;
+          if (
+            check.getShotEvents().pottedBalls.some((p) => p.ballId === 1) &&
+            !check.getShotEvents().cueBallScratched &&
+            Math.hypot(c.x - zone.x, c.z - zone.z) <= zone.radius
+          ) {
+            bestS1 = { yaw: candYaw, ...spCfg };
+            break outer;
+          }
+        }
+        state = runShotOnState(drill, state, world, {
+          yaw: bestS1.yaw,
+          elevationDeg: 3,
+          speed: bestS1.speed,
+          tipX: bestS1.tipX,
+          tipY: bestS1.tipY,
+        });
+        expect(state.stageStep, `Drill ${drill.id} stageStep`).toBe(1);
+
+        // Clear remaining balls
+        let guard = 0;
+        while (!state.completed && guard++ < 5) {
+          const nextOb = world.balls.find((b) => b.id !== 0 && b.active && !b.pocketed)!;
+          const cue = world.getCueBall()!;
+          const baseYaw = Math.atan2(nextOb.z - cue.z, nextOb.x - cue.x);
+          const potYaw = findWinningYaw(
+            world,
+            baseYaw,
+            2.7,
+            0,
+            0,
+            3,
+            'play_cue',
+            (sim) =>
+              sim.getShotEvents().pottedBalls.some((p) => p.ballId === nextOb.id) &&
+              !sim.getShotEvents().cueBallScratched,
+            0.42,
+            95
+          );
+          state = runShotOnState(drill, state, world, { yaw: potYaw, elevationDeg: 3, speed: 2.7, tipX: 0, tipY: 0 });
+        }
+      } else if (drill.id === 'rail_banks') {
+        while (!state.completed) {
+          const ob = world.balls.find((b) => b.id !== 0 && b.active && !b.pocketed)!;
+          const yaw = findWinningYaw(
+            world,
+            state.currentLayout.initialYaw,
+            3.3,
+            0,
+            0,
+            3,
+            'play_cue',
+            (sim) => {
+              const ev = sim.getShotEvents();
+              return (
+                !ev.cueBallScratched &&
+                ev.pottedBalls.some((p) => p.ballId === ob.id && ev.allCushionContacts.has(p.ballId))
+              );
+            },
+            0.55,
+            111
+          );
+          state = runShotOnState(drill, state, world, { yaw, elevationDeg: 3, speed: 3.3, tipX: 0, tipY: 0 });
+        }
+      } else if (drill.id === 'jump_obstacle') {
+        const elev = state.currentLayout.preferredElevationDeg ?? 26;
+        expect(elev).toBe(26);
+        const yaw = findWinningYaw(
+          world,
+          state.currentLayout.initialYaw,
+          4.4,
+          0,
+          0,
+          elev,
+          'jump_cue',
+          (sim) => {
+            const ev = sim.getShotEvents();
+            return (
+              !ev.cueBallScratched &&
+              ev.firstContactBallId === 9 &&
+              ev.pottedBalls.some((p) => p.ballId === 9)
+            );
+          },
+          0.16,
+          45
+        );
+        state = runShotOnState(drill, state, world, {
+          yaw,
+          elevationDeg: elev,
+          speed: 4.4,
+          tipX: 0,
+          tipY: 0,
+          cueType: 'jump_cue',
+        });
+      } else if (drill.id === 'snooker_escapes') {
+        while (!state.completed) {
+          const yaw = findWinningYaw(
+            world,
+            state.currentLayout.initialYaw,
+            3.2,
+            0,
+            0.1,
+            3,
+            'play_cue',
+            (sim) => {
+              const ev = sim.getShotEvents();
+              return !ev.cueBallScratched && ev.firstContactBallId === 1 && ev.allCushionContacts.has(0);
+            },
+            0.45,
+            95
+          );
+          state = runShotOnState(drill, state, world, { yaw, elevationDeg: 3, speed: 3.2, tipX: 0, tipY: 0.1 });
+        }
+      }
+
+      expect(state.completed, `Drill ${drill.id} completed`).toBe(true);
+      expect(state.passed, `Drill ${drill.id} passed`).toBe(true);
+    }
   });
 });

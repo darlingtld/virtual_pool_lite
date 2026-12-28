@@ -57,6 +57,8 @@ export type StrokeStraightnessMode = 'off' | 'mild' | 'strict';
 
 export type ChalkWearMode = 'auto' | 'manual' | 'manual_steep';
 
+export type SnookerNapMode = 'off' | 'standard' | 'tournament';
+
 export type CueType = 'play_cue' | 'break_cue' | 'jump_cue';
 
 export type ReplayCameraMode = 'replay_stance' | 'replay_pocket' | 'replay_overhead';
@@ -145,6 +147,8 @@ export interface CueStrike {
   safeTipRadius?: number;
   /** When true, striking flat inside the Double-Hit hazard zone records a Double-Hit foul */
   enforceDoubleHit?: boolean;
+  /** When true (aim preview), disables RNG yaw scatter on miscues so preview lines never flicker */
+  deterministicPreview?: boolean;
 }
 export interface PocketSpec {
   index: number;
@@ -192,8 +196,11 @@ export interface TableSpec {
   muSlide: number;
   muRoll: number;
   napBias: number; // Snooker directional cloth nap along +x
+  /** Snooker slow-roll (<0.55 m/s) lateral grain drift coefficient toward +x */
+  napLateralCoeff?: number;
   muSpin: number;
   muBallBall: number;
+  muCushion?: number;
   eBall: number;
   eCushion: number;
   /** Hard rubber jaw-facing restitution (typically higher than cushion) */
@@ -210,13 +217,26 @@ export interface TableSpec {
 }
 
 export interface ImpactEvent {
-  type: 'cue_hit' | 'cue_hit_phenolic' | 'miscue' | 'ball_ball' | 'cushion' | 'jaw' | 'liner' | 'pocket';
+  type:
+    | 'cue_hit'
+    | 'cue_hit_phenolic'
+    | 'miscue'
+    | 'ball_ball'
+    | 'cushion'
+    | 'jaw'
+    | 'liner'
+    | 'pocket'
+    | 'slate_bounce';
   time: number;
   ballA: number;
   ballB?: number;
   pocketIndex?: number;
   cueTimbre?: CueTimbreFamily;
   speed: number;
+  /** Tangential contact surface slip speed (m/s) for spin-cut acoustic shear coloration */
+  spinSlip?: number;
+  /** True when a potted ball rattled a pocket jaw prior to dropping */
+  jawRattled?: boolean;
   x: number;
   z: number;
 }
@@ -351,10 +371,13 @@ export interface GameSettings {
   showTargetHalos: boolean;
   enforceDoubleHit: boolean;
   strokeMode: StrokeMode;
+  snookerNapMode: SnookerNapMode;
   aimAssist: AimAssistLevel;
   sensitivity: number; // 0.15..2.4
   soundEnabled: boolean;
   ambienceEnabled: boolean;
+  roomPresenceEnabled: boolean;
+  cameraPresenceEnabled: boolean;
   language: Language;
 }
 

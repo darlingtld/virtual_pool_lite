@@ -895,3 +895,269 @@ describe('Pocket glitch regressions: jaw stability, dead-center pots, and 360 we
     expect(nineFast).toBeGreaterThanOrEqual(70);
   });
 });
+
+describe('Phase 1 (v1.3.0): 240Hz Trajectory Parity, Zero-Jank Solver, Bank Shortening, Hop, Nap & Symmetric Break', () => {
+  it('maintains 0.000 mm Trajectory Parity between headless AimAssist preview and live 240Hz PhysicsWorld across cut, bank, swerve, and jump shots', () => {
+    const spec = resolveTableSpec('chinese8', 'tournament');
+    const R = spec.ballRadius;
+
+    const scenarios = [
+      // 1. Cut shot with side English
+      {
+        balls: [
+          createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -0.55, z: 0.08, radius: R }),
+          createBallState({ id: 1, number: 1, kind: 'solid', colorHex: 0xf4c542, x: 0.18, z: -0.02, radius: R }),
+        ],
+        strike: { yaw: -0.145, elevationDeg: 3, speed: 3.4, tipX: 0.35, tipY: -0.25, cueType: 'play_cue' as const },
+      },
+      // 2. Firm cross-bank shot
+      {
+        balls: [
+          createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -0.3, z: 0.22, radius: R }),
+          createBallState({ id: 4, number: 4, kind: 'solid', colorHex: 0x7b3fb2, x: 0.08, z: -0.36, radius: R }),
+        ],
+        strike: { yaw: -0.98, elevationDeg: 3, speed: 4.2, tipX: 0, tipY: 0.1, cueType: 'play_cue' as const },
+      },
+      // 3. Elevated massé swerve
+      {
+        balls: [
+          createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -0.6, z: -0.1, radius: R }),
+          createBallState({ id: 2, number: 2, kind: 'solid', colorHex: 0x1c59a8, x: 0.35, z: 0.18, radius: R }),
+        ],
+        strike: { yaw: 0.02, elevationDeg: 48, speed: 3.6, tipX: 0.55, tipY: -0.1, cueType: 'play_cue' as const },
+      },
+      // 4. Jump Cue obstacle hop
+      {
+        balls: [
+          createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -0.58, z: -0.18, radius: R }),
+          createBallState({ id: 7, number: 7, kind: 'solid', colorHex: 0x7a1c1c, x: -0.26, z: -0.24, radius: R }),
+          createBallState({ id: 9, number: 9, kind: 'nine', colorHex: 0xf4c542, x: 0.56, z: -0.44, radius: R }),
+        ],
+        strike: { yaw: Math.atan2(-0.26, 1.14), elevationDeg: 26, speed: 4.4, tipX: 0, tipY: 0, cueType: 'jump_cue' as const },
+      },
+    ];
+
+    const scratch = new PhysicsWorld(spec);
+    for (const sc of scenarios) {
+      const live = new PhysicsWorld(spec);
+      live.reset(sc.balls);
+      scratch.copyStateFrom(live);
+
+      live.applyCueStrike(0, { ...sc.strike, deterministicPreview: true });
+      scratch.applyCueStrike(0, { ...sc.strike, deterministicPreview: true });
+
+      for (let step = 0; step < 440; step++) {
+        live.step(FIXED_DT);
+        scratch.step(FIXED_DT, { headless: true });
+        for (let bi = 0; bi < live.balls.length; bi++) {
+          expect(Math.abs(scratch.balls[bi].x - live.balls[bi].x)).toBe(0);
+          expect(Math.abs(scratch.balls[bi].y - live.balls[bi].y)).toBe(0);
+          expect(Math.abs(scratch.balls[bi].z - live.balls[bi].z)).toBe(0);
+        }
+      }
+      expect(scratch.getShotEvents().firstContactBallId).toBe(live.getShotEvents().firstContactBallId);
+    }
+  });
+
+  it('completes 440-step 240Hz headless preview on a 22-ball 12ft Snooker rack in < 2.0 ms average', () => {
+    const spec = resolveTableSpec('snooker', 'tournament', null, null, 'standard');
+    const R = spec.ballRadius;
+    const balls = [
+      createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: -1.1, z: 0.14, radius: R }),
+    ];
+    let id = 1;
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col <= row; col++) {
+        balls.push(
+          createBallState({
+            id: id++,
+            number: 1,
+            kind: 'red',
+            colorHex: 0xc92a2a,
+            x: spec.footSpotX + 0.12 + row * R * 1.734,
+            z: (col - row * 0.5) * (2 * R + 0.0004),
+            radius: R,
+          })
+        );
+      }
+    }
+    const colorCoords = [
+      [-1.04, -0.292],
+      [-1.04, 0.292],
+      [-1.04, 0],
+      [0, 0],
+      [spec.footSpotX, 0],
+      [1.45, 0],
+    ];
+    for (let c = 0; c < colorCoords.length; c++) {
+      balls.push(
+        createBallState({
+          id: id++,
+          number: c + 2,
+          kind: 'blue',
+          colorHex: 0x1c59a8,
+          x: colorCoords[c][0],
+          z: colorCoords[c][1],
+          radius: R,
+        })
+      );
+    }
+    expect(balls).toHaveLength(22);
+
+    const baseWorld = new PhysicsWorld(spec);
+    baseWorld.reset(balls);
+    const scratch = new PhysicsWorld(spec, baseWorld.geometry);
+
+    // Mirror AimAssistOverlay's exact 440-step early-exit conditions on a 22-ball Snooker rack
+    const runPreview = (yaw: number) => {
+      scratch.copyStateFrom(baseWorld);
+      scratch.applyCueStrike(0, {
+        yaw,
+        elevationDeg: 3,
+        speed: 3.6,
+        tipX: 0.2,
+        tipY: -0.15,
+        cueType: 'play_cue',
+        deterministicPreview: true,
+      });
+      let firstBallId: number | null = null;
+      let cueAfterSteps = 0;
+      let targetSteps = 0;
+      for (let s = 0; s < 440; s++) {
+        scratch.step(FIXED_DT, { headless: true });
+        const ev = scratch.getShotEvents();
+        if (firstBallId === null && ev.firstContactBallId !== null) {
+          firstBallId = ev.firstContactBallId;
+        } else if (firstBallId !== null) {
+          cueAfterSteps++;
+          targetSteps++;
+          if (targetSteps >= 230 && cueAfterSteps >= 68) break;
+        }
+        if (scratch.isAtRest()) break;
+      }
+    };
+
+    // Warm up JIT
+    for (let w = 0; w < 8; w++) runPreview(-0.08 + w * 0.01);
+
+    const N = 24;
+    const t0 = performance.now();
+    for (let k = 0; k < N; k++) {
+      runPreview(-0.12 + k * 0.004);
+    }
+    const avgMs = (performance.now() - t0) / N;
+    expect(avgMs).toBeLessThan(2.0);
+  });
+
+  it('produces 0.0000 mm mirror-symmetric break scatter on a dead-center 15-ball rack regardless of ball array order', () => {
+    const spec = resolveTableSpec('chinese8', 'tournament');
+    const engine = new Chinese8BallEngine();
+    const initialRack = engine.createInitialRack();
+    // Place cue ball dead-center on x-axis
+    initialRack[0].x = spec.headStringX - 0.1;
+    initialRack[0].z = 0;
+
+    // Identify left/right symmetric pairs in the 5-row triangle
+    const pairs: Array<[number, number]> = [];
+    for (let i = 1; i < initialRack.length; i++) {
+      const a = initialRack[i];
+      if (a.z <= 1e-6) continue;
+      const mirror = initialRack.find(
+        (b) => Math.abs(b.x - a.x) < 1e-5 && Math.abs(b.z + a.z) < 1e-5
+      );
+      expect(mirror).toBeDefined();
+      pairs.push([a.id, mirror!.id]);
+    }
+    expect(pairs.length).toBe(6);
+
+    const worldA = new PhysicsWorld(spec);
+    worldA.reset(initialRack);
+    worldA.applyCueStrike(0, { yaw: 0, elevationDeg: 3, speed: 8.6, tipX: 0, tipY: 0, cueType: 'break_cue' });
+    worldA.simulateUntilRest(4800, FIXED_DT);
+
+    for (const [idPos, idNeg] of pairs) {
+      const bp = worldA.getBallById(idPos)!;
+      const bn = worldA.getBallById(idNeg)!;
+      expect(bp.pocketed).toBe(bn.pocketed);
+      if (!bp.pocketed) {
+        expect(Math.abs(bp.x - bn.x)).toBeLessThan(1e-7);
+        expect(Math.abs(bp.z + bn.z)).toBeLessThan(1e-7);
+      }
+    }
+
+    // Reversing object-ball array order must yield identical resting coordinates
+    const reversedOrder = [initialRack[0], ...initialRack.slice(1).reverse()];
+    const worldB = new PhysicsWorld(spec);
+    worldB.reset(reversedOrder);
+    worldB.applyCueStrike(0, { yaw: 0, elevationDeg: 3, speed: 8.6, tipX: 0, tipY: 0, cueType: 'break_cue' });
+    worldB.simulateUntilRest(4800, FIXED_DT);
+
+    for (const b of initialRack) {
+      const fa = worldA.getBallById(b.id)!;
+      const fb = worldB.getBallById(b.id)!;
+      expect(fb.pocketed).toBe(fa.pocketed);
+      expect(Math.abs(fb.x - fa.x)).toBeLessThan(1e-7);
+      expect(Math.abs(fb.z - fa.z)).toBeLessThan(1e-7);
+    }
+  });
+
+  it('shortens cross-bank rebound angles at high speed, triggers over-nose cushion hop, and drifts slow Snooker rolls toward +x nap', () => {
+    const spec = resolveTableSpec('nineBall', 'tournament');
+    const R = spec.ballRadius;
+
+    // 1. Bank Shortening + over-nose cushion hop on firm 50° bank against top-right long rail
+    const measureBank = (speed: number) => {
+      const w = new PhysicsWorld(spec);
+      w.reset([createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: 0.28, z: -0.22, radius: R })]);
+      w.applyCueStrike(0, {
+        yaw: (-52 * Math.PI) / 180,
+        elevationDeg: 2,
+        speed,
+        tipX: 0,
+        tipY: 0,
+      });
+      let reboundAngle = 0;
+      let maxYAfterRail = R;
+      let hitRail = false;
+      for (let s = 0; s < 240; s++) {
+        const imps = w.step(FIXED_DT);
+        const c = w.getCueBall()!;
+        if (!hitRail && imps.some((e) => e.type === 'cushion')) {
+          hitRail = true;
+          // Angle relative to +z normal of top rail (-halfW)
+          reboundAngle = Math.atan2(Math.abs(c.vx), Math.abs(c.vz));
+        }
+        if (hitRail) maxYAfterRail = Math.max(maxYAfterRail, c.y);
+      }
+      return { hitRail, reboundAngle, maxYAfterRail };
+    };
+
+    const softBank = measureBank(1.3);
+    const hardBank = measureBank(5.6);
+    expect(softBank.hitRail).toBe(true);
+    expect(hardBank.hitRail).toBe(true);
+    // Hard bank compresses cushion nose and rebounds steeper (shorter angle from rail normal)
+    expect(hardBank.reboundAngle).toBeLessThan(softBank.reboundAngle - 0.04);
+    expect(hardBank.maxYAfterRail).toBeGreaterThan(R + 0.0005);
+
+    // 2. Snooker slow-roll lateral Cloth Nap drift toward +x (black-spot end)
+    const napOffSpec = resolveTableSpec('snooker', 'tournament', null, null, 'off');
+    const napStdSpec = resolveTableSpec('snooker', 'tournament', null, null, 'standard');
+    const napTourSpec = resolveTableSpec('snooker', 'tournament', null, null, 'tournament');
+
+    const rollAcrossTable = (s: typeof napOffSpec) => {
+      const w = new PhysicsWorld(s);
+      w.reset([createBallState({ id: 0, number: 0, kind: 'cue', colorHex: 0xffffff, x: 0, z: -0.55, radius: s.ballRadius })]);
+      w.applyCueStrike(0, { yaw: Math.PI / 2, elevationDeg: 2, speed: 0.62, tipX: 0, tipY: 0 });
+      w.simulateUntilRest(3600, FIXED_DT);
+      return w.getCueBall()!.x;
+    };
+
+    const xOff = rollAcrossTable(napOffSpec);
+    const xStd = rollAcrossTable(napStdSpec);
+    const xTour = rollAcrossTable(napTourSpec);
+    expect(Math.abs(xOff)).toBeLessThan(1e-4);
+    expect(xStd).toBeGreaterThan(0.008); // > 8 mm baulk-to-black drift
+    expect(xTour).toBeGreaterThan(xStd);
+  });
+});

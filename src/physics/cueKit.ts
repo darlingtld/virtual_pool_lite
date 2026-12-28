@@ -8,6 +8,7 @@ import type {
   EquippedCueLoadout,
   GameMode,
   RealismPreset,
+  SnookerNapMode,
   StrokeStraightnessMode,
 } from '../types/game';
 
@@ -538,6 +539,7 @@ export function applyChalkWear(
 export interface RealismPresetBundle {
   strokeStraightness: StrokeStraightnessMode;
   chalkWearMode: ChalkWearMode;
+  snookerNapMode: SnookerNapMode;
   enforceDoubleHit: boolean;
   maxAimAssist: AimAssistLevel;
   showTargetHalos: boolean;
@@ -547,6 +549,7 @@ export const REALISM_PRESETS: Record<Exclude<RealismPreset, 'custom'>, RealismPr
   club: {
     strokeStraightness: 'off',
     chalkWearMode: 'auto',
+    snookerNapMode: 'off',
     enforceDoubleHit: false,
     maxAimAssist: 'full',
     showTargetHalos: true,
@@ -554,6 +557,7 @@ export const REALISM_PRESETS: Record<Exclude<RealismPreset, 'custom'>, RealismPr
   pro_sim: {
     strokeStraightness: 'mild',
     chalkWearMode: 'manual',
+    snookerNapMode: 'standard',
     enforceDoubleHit: true,
     maxAimAssist: 'ghost',
     showTargetHalos: true,
@@ -561,6 +565,7 @@ export const REALISM_PRESETS: Record<Exclude<RealismPreset, 'custom'>, RealismPr
   vp4_hardcore: {
     strokeStraightness: 'strict',
     chalkWearMode: 'manual_steep',
+    snookerNapMode: 'tournament',
     enforceDoubleHit: true,
     maxAimAssist: 'off',
     showTargetHalos: false,
