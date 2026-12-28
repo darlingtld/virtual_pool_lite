@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PROTOTYPE: Tactile Stroke Kinematics, Follow-Through & Camera Presence</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { width: 100%; height: 100%; overflow: hidden; background: #0e0a08; color: #f3ede2; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif; user-select: none; }
+      #canvas-host { position: fixed; inset: 0; cursor: ns-resize; }
+      #canvas-host canvas { display: block; width: 100%; height: 100%; }
+      .panel-left {
+        position: fixed; top: 14px; left: 16px; z-index: 20; width: 356px;
+        background: rgba(16, 12, 10, 0.86); border: 1px solid rgba(242, 207, 131, 0.42);
+        border-radius: 12px; padding: 12px 14px; backdrop-filter: blur(10px);
+      }
+      .tag { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; color: #ffbf5e; text-transform: uppercase; }
+      h1 { font-size: 15.5px; font-weight: 700; color: #f6e7c4; margin-top: 2px; }
+      .sub { font-size: 11.5px; color: #c7bba8; margin-top: 4px; line-height: 1.45; }
+      .metrics { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+      .m-cell { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 7px; padding: 5px 8px; }
+      .m-k { color: #a89c8a; font-size: 10.5px; }
+      .m-v { color: #f5ebd9; font-weight: 700; font-size: 13px; margin-top: 1px; }
+      .m-v.ok { color: #4de096; }
+      .m-v.warn { color: #f5b942; }
+      .panel-right {
+        position: fixed; top: 14px; right: 16px; z-index: 20; width: 320px;
+        background: rgba(16, 12, 10, 0.86); border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 12px; padding: 12px 14px; backdrop-filter: blur(10px);
+      }
+      .sec-h { font-size: 11px; font-weight: 700; color: #f2cf83; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 7px; }
+      .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+      .btn {
+        background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18);
+        color: #f3ede2; border-radius: 7px; padding: 7px 9px; font-size: 11.5px; font-weight: 600;
+        cursor: pointer; text-align: left;
+      }
+      .btn:hover { border-color: #f2cf83; background: rgba(242, 207, 131, 0.16); }
+      .btn.active { border-color: #4de096; color: #9df7c7; background: rgba(77, 224, 150, 0.14); }
+      .hint { font-size: 11px; color: #afa390; line-height: 1.45; }
+      .proto-switcher {
+        position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 30;
+        display: inline-flex; align-items: center; gap: 10px;
+        background: rgba(14, 10, 8, 0.94); border: 1.5px solid #f2cf83;
+        border-radius: 999px; padding: 7px 14px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+        backdrop-filter: blur(12px);
+      }
+      .sw-arrow {
+        background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.22);
+        color: #fff; border-radius: 999px; width: 28px; height: 28px; font-size: 14px; font-weight: 700;
+        cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      }
+      .sw-arrow:hover { background: rgba(242, 207, 131, 0.28); border-color: #f2cf83; }
+      .sw-label { font-size: 13px; font-weight: 700; color: #ffe6a8; min-width: 300px; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <div id="canvas-host"></div>
+    <div class="panel-left">
+      <div class="tag">PROTOTYPE · THROWAWAY · 3 FEEL VARIANTS</div>
+      <h1>真实击球手感 · 跟进收杆 · 镜头呼吸与微震</h1>
+      <div class="sub" id="variant-desc"></div>
+      <div class="metrics" id="metrics"></div>
+    </div>
+    <div class="panel-right">
+      <div class="sec-h">一键试杆情景（相同物理初值，对比不同手感变体）</div>
+      <div class="btn-grid">
+        <button class="btn" id="shot-touch">① 轻推薄切 (1.5 m/s)</button>
+        <button class="btn" id="shot-draw">② 强烈低杆拉杆 (5.4 m/s)</button>
+        <button class="btn" id="shot-side">③ 大力右塞横振 (6.4 m/s)</button>
+        <button class="btn" id="shot-break">④ 15 球雷霆冲球 (9.4 m/s)</button>
+        <button class="btn" id="shot-miscue">⑤ 边缘滑杆巧粉雾</button>
+        <button class="btn" id="toggle-shift">Shift 狙击屏息：关</button>
+      </div>
+      <div class="sec-h">手拉鼠标试杆</div>
+      <div class="hint">
+        在画面空白处<b>按住左键向下拉杆、向上推出</b>即可亲手击球（含 1€ 滤波与腕部阻尼）；按 <code>←</code> / <code>→</code> 切换底部三种手感方案。
+      </div>
+    </div>
+    <div class="proto-switcher">
+      <button class="sw-arrow" id="sw-prev" aria-label="Previous variant">←</button>
+      <div class="sw-label" id="sw-label"></div>
+      <button class="sw-arrow" id="sw-next" aria-label="Next variant">→</button>
+    </div>
+    <script type="module" src="/src/render/PROTOTYPE-stroke-feel.ts"></script>
+  </body>
+</html>
