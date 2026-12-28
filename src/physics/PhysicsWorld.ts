@@ -522,15 +522,17 @@ export class PhysicsWorld {
 
   public isAtRest(): boolean {
     const R = this.spec.ballRadius;
+    const linEpsSq = LINEAR_REST_EPS * LINEAR_REST_EPS;
+    const spinEpsSq = SPIN_REST_EPS * SPIN_REST_EPS;
     for (let i = 0; i < this.balls.length; i++) {
       const b = this.balls[i];
       if (!b.active || b.pocketed) continue;
-      // Still airborne or actively falling inside a pocket basket
+      if (b.vx === 0 && b.vy === 0 && b.vz === 0 && b.wx === 0 && b.wy === 0 && b.wz === 0 && b.y >= R * 0.85 && b.y <= R + 1e-4) {
+        continue;
+      }
       if (b.y > R + 1e-4 || b.y < R * 0.85) return false;
-      const linSpeed = Math.hypot(b.vx, b.vz);
-      if (linSpeed > LINEAR_REST_EPS || Math.abs(b.vy) > LINEAR_REST_EPS) return false;
-      const spinSpeed = Math.hypot(b.wx, b.wy, b.wz);
-      if (spinSpeed > SPIN_REST_EPS) return false;
+      if (b.vx * b.vx + b.vz * b.vz > linEpsSq || Math.abs(b.vy) > LINEAR_REST_EPS) return false;
+      if (b.wx * b.wx + b.wy * b.wy + b.wz * b.wz > spinEpsSq) return false;
     }
     return true;
   }
@@ -589,15 +591,21 @@ export class PhysicsWorld {
         if (!b.active || b.pocketed) continue;
         if (aSleep && this.isBallSleeping(b, R)) continue;
 
+        const px = b.x - a.x;
         const rvx = b.vx - a.vx;
-        const rvy = b.vy - a.vy;
+        const reachX = 2 * R + Math.abs(rvx) * bestT + 1e-4;
+        if (Math.abs(px) > reachX) continue;
+
+        const pz = b.z - a.z;
         const rvz = b.vz - a.vz;
+        const reachZ = 2 * R + Math.abs(rvz) * bestT + 1e-4;
+        if (Math.abs(pz) > reachZ) continue;
+
+        const rvy = b.vy - a.vy;
         const A = rvx * rvx + rvy * rvy + rvz * rvz;
         if (A < 1e-8) continue;
 
-        const px = b.x - a.x;
         const py = b.y - a.y;
-        const pz = b.z - a.z;
         const B = px * rvx + py * rvy + pz * rvz;
         if (B >= 0) continue; // separating
 
