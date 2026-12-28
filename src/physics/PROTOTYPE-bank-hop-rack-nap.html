@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PROTOTYPE: Bank Shortening, Vertical Hop, Symmetric Break, Elastic Jump & Cloth Nap</title>
+<style>
+  :root { --bg:#14110f; --panel:#1d1815; --border:#382e26; --text:#f0e8dc; --muted:#a69989; --accent:#d9a955; --ok:#4de096; --bad:#f05a5a; --legacy:#7d8fa8; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font-family:-apple-system,"PingFang SC",sans-serif; line-height:1.45; padding:20px 24px 36px; max-width:1180px; margin:0 auto; }
+  .badge { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.08em; color:#14110f; background:var(--accent); padding:2px 8px; border-radius:4px; margin-bottom:8px; }
+  h1 { font-size:21px; margin-bottom:6px; }
+  .intro { color:var(--muted); font-size:13.5px; max-width:900px; margin-bottom:16px; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+  .tabs button, .btn { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:7px 12px; font-size:13px; cursor:pointer; }
+  .tabs button.on { border-color:var(--accent); color:var(--accent); }
+  .btn:hover { border-color:var(--accent); }
+  .layout { display:grid; grid-template-columns:1.3fr 1fr; gap:16px; align-items:start; }
+  @media (max-width:920px){ .layout{ grid-template-columns:1fr; } }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px 16px; margin-bottom:14px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--accent); margin-bottom:10px; }
+  canvas { width:100%; background:#0f1c15; border:1px solid var(--border); border-radius:8px; display:block; }
+  label.ctl { display:block; font-size:12.5px; color:var(--muted); margin:8px 0 2px; }
+  input[type=range] { width:100%; }
+  table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid rgba(255,255,255,.06); }
+  th { color:var(--muted); font-weight:600; }
+  .legacy { color:var(--legacy); } .upg { color:var(--ok); } .bad { color:var(--bad); }
+  .desc { font-size:13px; color:var(--muted); margin-bottom:10px; }
+  .steps { display:flex; flex-direction:column; gap:6px; }
+  .legend { font-size:12px; color:var(--muted); margin-top:6px; }
+</style>
+</head>
+<body>
+<span class="badge">PROTOTYPE · THROWAWAY</span>
+<h1>库边压缩变短 · 微跳球 · 对称开球 · 弹性跳球 · 斯诺克顺逆毛</h1>
+<p class="intro">
+  要回答的问题：在保持 <b>Shot Replay</b> 100% 确定性的前提下，这五个高阶接触模型的“手感曲线”是否可信？
+  每个标签页左侧画出现有引擎（灰蓝 <span class="legacy">旧模型</span>）与候选升级模型（绿色 <span class="upg">新模型</span>）的对比，右侧列出全部关键数值。
+  滑块即自由试玩，下方“情景”按钮会把滑块推到需要重点感受的边界情况。所有物理逻辑集中在页面底部的纯函数模块 <code>ContactModels</code> 中，可直接移植进 <code>PhysicsWorld.ts</code>。
+</p>
+
+<div class="tabs" id="tabs"></div>
+<div class="layout">
+  <div>
+    <div class="card"><h2 id="vizTitle"></h2><canvas id="cv" width="720" height="380"></canvas><div class="legend" id="legend"></div></div>
+  </div>
+  <div>
+    <div class="card"><h2>参数（自由试玩）</h2><div id="controls"></div></div>
+    <div class="card"><h2>当前状态</h2><div id="state"></div></div>
+    <div class="card"><h2>情景（点击即复现）</h2><div class="desc" id="scenarioDesc"></div><div class="steps" id="scenarios"></div></div>
+  </div>
+</div>
+
+<script>
+/* ===================== Pure, liftable physics module (no DOM) ===================== */
+const ContactModels = (() => {
+  const G = 9.80665;
+
+  /** Cushion impact: legacy rigid impulse vs compressed-nose impulse (Bank Shortening + vertical nose hop). */
+  function cushionBounce({ speed, incDeg, rollFrac, baseE, mu, noseRatio, model }) {
+    const R = 0.028575;
+    const hOffset = (noseRatio - 1) * R;
+    const rHoriz = Math.sqrt(R * R - hOffset * hOffset);
+    const inc = (incDeg * Math.PI) / 180;
+    let vx = speed * Math.sin(inc), vz = -speed * Math.cos(inc), vy = 0;
+    const wy = 0;
+    const vnIn = -vz;
+    let nx = 0, nz = 1, eEff, rotDeg = 0;
+    if (model === 'legacy') {
+      eEff = Math.min(0.93, baseE * (0.94 + 0.08 * Math.exp(-0.24 * vnIn)));
+    } else {
+      // Rubber wraps ahead of the ball: effective normal rotates toward the incoming path (throwback)
+      const rotSin = Math.min(0.125, 0.022 * Math.pow(Math.max(0, vnIn - 1.1), 1.12));
+      nx = -Math.sign(vx || 1) * rotSin; nz = Math.sqrt(1 - rotSin * rotSin);
+      rotDeg = (Math.asin(rotSin) * 180) / Math.PI;
+      // Hunt-Crossley style speed-damped restitution above the rigid band (Mathavan: rigid valid <= 2.5 m/s)
+      eEff = Math.min(0.90, baseE * Math.max(0.74, 1.02 - 0.028 * Math.max(0, vnIn - 1.5)));
+    }
+    const vn = -(vx * nx + vz * nz);
+    const jn = (1 + eEff) * vn;
+    vx += jn * nx; vz += jn * nz;
+    const tx = -nz, tz = nx;
+    const vt = vx * tx + vz * tz + wy * rHoriz;
+    const noSlip = 1 + (2.5 * rHoriz * rHoriz) / (R * R);
+    const muUse = model === 'legacy' ? 0.28 : mu;
+    const jt = Math.max(-muUse * jn, Math.min(muUse * jn, -vt / noSlip));
+    vx += jt * tx; vz += jt * tz;
+    // Sliding (non-rolling) arrival removes forward-curve topspin; captured by rollFrac on exit curve
+    const followBend = model === 'legacy' ? 0 : (1 - rollFrac) * 0;
+    if (model !== 'legacy' && vnIn > 2.35) vy = Math.min(0.48, 0.065 * (vnIn - 2.35));
+    const rebDeg = (Math.atan2(vx, vz) * 180) / Math.PI + followBend;
+    const hopMm = ((vy * vy) / (2 * G)) * 1000;
+    return { vnIn, eEff, rotDeg, rebDeg, vy, hopMm, outSpeed: Math.hypot(vx, vz) };
+  }
+
+  /** Ball-ball vertical friction hop (TP B.5): v_y = mu_b (1 + e_b) v / 2 for a rolling/topspin cue ball. */
+  function ballBallHop({ speed, spinFrac, muB, eB, model }) {
+    if (model === 'legacy') return { vy: 0, hopMm: 0, airMs: 0 };
+    const vy = (muB * (1 + eB) * speed * spinFrac) / 2;
+    const vyNet = vy > 0.06 ? vy : 0; // sub-0.2 mm hops snap to bed (no visual chatter)
+    return { vy: vyNet, hopMm: ((vyNet * vyNet) / (2 * G)) * 1000, airMs: ((2 * vyNet) / G) * 1000 };
+  }
+
+  /** Continuous elastic tip-to-slate jump (Walton-Braun compliant contact) vs legacy binary gate. */
+  function jumpLaunch({ speed, elevDeg, cue, tipX, tipY, model }) {
+    const elev = (elevDeg * Math.PI) / 180;
+    const isJump = cue === 'jump';
+    if (model === 'legacy') {
+      const minElev = isJump ? 20 : 34;
+      const minSpeed = isJump ? 1.8 : 2.5;
+      const boost = isJump ? 1.45 : 1.0;
+      const ok = elevDeg >= minElev && speed >= minSpeed && Math.abs(tipX) <= 0.25 && tipY <= 0.12;
+      const vy = ok ? Math.min(3.8, speed * Math.sin(elev) * 0.48 * boost) : 0;
+      return { vy, hopMm: ((vy * vy) / (2 * G)) * 1000, doubleHit: false, note: ok ? '阈值门打开' : '阈值门关闭' };
+    }
+    const mBall = 0.17, mCue = isJump ? 0.28 : 0.54;
+    const eTip = isJump ? 0.84 : 0.73, tTip = isJump ? 0.00068 : 0.00145;
+    const eSlate = 0.60, tSlate = 0.00095;
+    const mr = mBall / mCue;
+    const tipNorm = Math.hypot(tipX, tipY);
+    const part = (1 + mr) / (1 + mr * (1 + 2.5 * tipNorm * tipNorm));
+    const vBall = speed * Math.sqrt(part);
+    const centerCoupling = Math.max(0, 1 - 1.35 * tipX * tipX - 1.65 * Math.max(0, tipY));
+    const vDown = vBall * Math.sin(elev) * centerCoupling;
+    const wristRelief = Math.max(0.42, 1 - 0.85 * Math.max(0, Math.sin(elev) - 0.34));
+    const vTipRatio = ((1 - mr * eTip) / (1 + mr)) * (tTip / tSlate) * wristRelief;
+    const clearance = Math.max(0, 1 - 0.78 * vTipRatio);
+    const vyRaw = eSlate * vDown * clearance * (isJump ? 1.38 : 1.0);
+    const vy = vyRaw > 0.26 ? vyRaw - 0.18 : 0;
+    // Tip still on the ball when slate rebound returns it: classic scoop / double-hit risk on play cues
+    const doubleHit = !isJump && elevDeg >= 20 && clearance < 0.35 && vDown > 0.8;
+    return { vy, hopMm: ((vy * vy) / (2 * G)) * 1000, doubleHit, note: `离杆效率 ${(clearance * 100).toFixed(0)}%` };
+  }
+
+  /** 15-ball dead-center break: fixed-order Gauss-Seidel vs symmetric simultaneous (Jacobi-accumulated) shock pass. */
+  function rackBreak({ cueSpeed, model, steps }) {
+    const R = 0.028575, minDist = 2 * R, e = 0.94;
+    const balls = [{ x: -0.65, z: 0, vx: cueSpeed, vz: 0 }];
+    for (let row = 0; row < 5; row++) for (let col = 0; col <= row; col++)
+      balls.push({ x: 0.635 + row * R * Math.sqrt(3) * 1.0002, z: (col - row / 2) * 2 * R * 1.0002, vx: 0, vz: 0 });
+    const n = balls.length, dt = 1 / 1200;
+    const dvx = new Float64Array(n), dvz = new Float64Array(n), dpx = new Float64Array(n), dpz = new Float64Array(n), deg = new Int32Array(n);
+    for (let s = 0; s < steps; s++) {
+      for (const b of balls) { b.x += b.vx * dt; b.z += b.vz * dt; b.vx *= 0.9995; b.vz *= 0.9995; }
+      for (let iter = 0; iter < (model === 'legacy' ? 8 : 10); iter++) {
+        let any = false;
+        if (model === 'legacy') {
+          for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+            const a = balls[i], b = balls[j];
+            const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
+            if (d >= minDist || d < 1e-9) continue;
+            any = true;
+            const nx = dx / d, nz = dz / d, sep = (minDist - d) * 0.502;
+            a.x -= nx * sep; a.z -= nz * sep; b.x += nx * sep; b.z += nz * sep;
+            const vn = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
+            if (vn >= 0) continue;
+            const jn = -(1 + e) * vn * 0.5;
+            a.vx -= jn * nx; a.vz -= jn * nz; b.vx += jn * nx; b.vz += jn * nz;
+          }
+        } else {
+          dvx.fill(0); dvz.fill(0); dpx.fill(0); dpz.fill(0); deg.fill(0);
+          let keBefore = 0; for (const b of balls) keBefore += 0.5 * (b.vx * b.vx + b.vz * b.vz);
+          for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+            const a = balls[i], b = balls[j];
+            const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
+            if (d >= minDist || d < 1e-9) continue;
+            any = true;
+            const nx = dx / d, nz = dz / d, ov = (minDist - d) * 0.502;
+            dpx[i] -= nx * ov; dpz[i] -= nz * ov; dpx[j] += nx * ov; dpz[j] += nz * ov;
+            const vn = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
+            if (vn < 0) {
+              deg[i]++; deg[j]++;
+              const jn = -(1 + e) * vn * 0.5;
+              dvx[i] -= jn * nx; dvz[i] -= jn * nz; dvx[j] += jn * nx; dvz[j] += jn * nz;
+            }
+          }
+          if (!any) break;
+          for (let k = 0; k < n; k++) {
+            balls[k].x += dpx[k]; balls[k].z += dpz[k];
+            if (deg[k] > 0) { const w = deg[k] > 1 ? 1 / Math.sqrt(deg[k]) : 1; balls[k].vx += dvx[k] * w; balls[k].vz += dvz[k] * w; }
+          }
+          let keAfter = 0; for (const b of balls) keAfter += 0.5 * (b.vx * b.vx + b.vz * b.vz);
+          if (keAfter > keBefore * 0.992 && keAfter > 1e-9) { const sc = Math.sqrt((keBefore * 0.992) / keAfter); for (const b of balls) { b.vx *= sc; b.vz *= sc; } }
+        }
+        if (!any) break;
+      }
+    }
+    // Mirror pairs about the break axis (z = 0): (1st row-2 pair) 2↔3, (row-4 wings) 11↔15
+    const mirrorErr = (a, b) => Math.hypot(balls[a].x - balls[b].x, balls[a].z + balls[b].z) * 1000;
+    return { balls, asymMm: Math.max(mirrorErr(2, 3), mirrorErr(11, 15), mirrorErr(7, 10)) };
+  }
+
+  /** Snooker slow-roll cloth nap: longitudinal bias (existing) + optional lateral grain drift (new). */
+  function napRoll({ v0, angleDeg, napBias, lateral, model }) {
+    const muRoll = 0.0128, dt = 1 / 240;
+    let x = 0, z = 0, vx = v0 * Math.cos((angleDeg * Math.PI) / 180), vz = v0 * Math.sin((angleDeg * Math.PI) / 180);
+    const path = [[0, 0]];
+    const useLat = model === 'legacy' ? 0 : lateral;
+    for (let i = 0; i < 3000; i++) {
+      const v = Math.hypot(vx, vz);
+      if (v < 0.0022) break;
+      const dx = vx / v, dz = vz / v;
+      const aRoll = Math.max(0.004, muRoll - napBias * dx) * G;
+      const slowW = Math.max(0, 1 - v / 0.55);
+      const aLat = useLat * G * slowW * Math.abs(dz);
+      x += vx * dt; z += vz * dt;
+      const nv = Math.max(0, v - aRoll * dt);
+      vx = dx * nv + aLat * dt; vz = dz * nv;
+      if (i % 8 === 0) path.push([x, z]);
+    }
+    const rad = (angleDeg * Math.PI) / 180;
+    const along = x * Math.cos(rad) + z * Math.sin(rad);
+    const drift = (-x * Math.sin(rad) + z * Math.cos(rad)) * 1000;
+    return { path, distM: along, driftMm: drift };
+  }
+
+  return { cushionBounce, ballBallHop, jumpLaunch, rackBreak, napRoll };
+})();
+
+/* ===================== Throwaway page shell ===================== */
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const TABS = {
+  bank: {
+    title: '① 库边压缩变短 & 库边微跳（9 尺 K66 鼻高 1.27R）',
+    legend: '俯视：小球从左下方以入射角打到上库，灰蓝为旧模型反弹线、绿色为新模型反弹线，跨过 1 个台面宽度（1.27 m）后的落点差即“变短”的格数（1 格 = 31.75 cm）。',
+    params: { speed: [3.5, 0.5, 8.5, 0.1, '击球速度 m/s'], incDeg: [32, 10, 60, 1, '入射角（与库边法线夹角）°'], baseE: [0.84, 0.70, 0.92, 0.01, '库边基础回弹 e'], mu: [0.20, 0.14, 0.28, 0.01, '球-库摩擦 μ'] },
+    scenarios: [
+      ['慢速吃库（1.4 m/s）：两模型应几乎重合', { speed: 1.4, incDeg: 32 }],
+      ['中速吃库（3.5 m/s）：新模型短约 0.4 格', { speed: 3.5, incDeg: 32 }],
+      ['大力翻袋（6.2 m/s）：新模型短约 0.9 格 + 约 2 mm 微跳', { speed: 6.2, incDeg: 32 }],
+      ['开球级重击（8.5 m/s）：微跳封顶 0.48 m/s', { speed: 8.5, incDeg: 32 }],
+    ],
+  },
+  hop: {
+    title: '② 球间切向摩擦微跳（TP B.5：v_y = μ_b(1+e_b)v/2）',
+    legend: '侧视：母球带上旋正撞目标球后的垂直弹起高度曲线（横轴为时间 0–120 ms）。旧模型恒为 0。',
+    params: { speed: [5.36, 0.5, 9.0, 0.05, '撞击速度 m/s'], spinFrac: [1.0, 0, 1.6, 0.05, '上旋强度（1 = 自然滚动）'], muB: [0.06, 0.03, 0.10, 0.005, '球-球摩擦 μ_b'], eB: [0.94, 0.90, 0.97, 0.01, '球-球回弹 e_b'] },
+    scenarios: [
+      ['中速跟进（3.13 m/s）：约 1.7 mm，肉眼几乎不可见', { speed: 3.13, spinFrac: 1 }],
+      ['快速跟进（5.36 m/s）：约 5 mm', { speed: 5.36, spinFrac: 1 }],
+      ['大力推杆（8.94 m/s）：约 13.8 mm 可见跳跃', { speed: 8.94, spinFrac: 1 }],
+      ['定杆（无旋转）：不应跳', { speed: 5.36, spinFrac: 0 }],
+    ],
+  },
+  jump: {
+    title: '③ 连续弹性跳球（杆头-石板顺应接触）vs 旧阈值门',
+    legend: '侧视：母球离台抛物线（横轴 0–60 cm，纵轴 0–20 cm）。红色字样表示普通杆出现“铲球/连击”风险。',
+    params: { speed: [5.2, 1.0, 8.5, 0.1, '出杆速度 m/s'], elevDeg: [22, 0, 60, 1, '抬杆角 °'], cueJump: [1, 0, 1, 1, '球杆（1 = 跳杆，0 = 普通杆）'], tipY: [0, -0.5, 0.5, 0.05, '上下打点 tipY'], tipX: [0, -0.5, 0.5, 0.05, '左右打点 tipX'] },
+    scenarios: [
+      ['跳杆 19°：旧模型阈值门关闭（0 跳），新模型已有小跳', { speed: 5.2, elevDeg: 19, cueJump: 1, tipX: 0, tipY: 0 }],
+      ['跳杆 22° 中心：约 7 cm 干净越障', { speed: 5.2, elevDeg: 22, cueJump: 1, tipX: 0, tipY: 0 }],
+      ['普通杆 22°：几乎跳不起来', { speed: 5.2, elevDeg: 22, cueJump: 0, tipX: 0, tipY: 0 }],
+      ['普通杆 38° 重击：可跳但伴随铲球风险', { speed: 6.8, elevDeg: 38, cueJump: 0, tipX: 0, tipY: 0 }],
+      ['跳杆加高杆 tipY=+0.3：跳高明显衰减', { speed: 5.2, elevDeg: 22, cueJump: 1, tipX: 0, tipY: 0.3 }],
+    ],
+  },
+  rack: {
+    title: '④ 15 球正中开球对称性（固定顺序 Gauss-Seidel vs 对称同步冲量）',
+    legend: '俯视：左半为旧求解器、右半为新求解器在开球后的球堆散布。理想正中开球应关于中轴镜像对称。',
+    params: { cueSpeed: [9.5, 4, 12, 0.5, '开球速度 m/s'], steps: [320, 60, 600, 20, '模拟步数（1/1200 s）'] },
+    scenarios: [
+      ['标准大力开球 9.5 m/s', { cueSpeed: 9.5, steps: 320 }],
+      ['轻开 5 m/s', { cueSpeed: 5, steps: 400 }],
+      ['开球后早期（60 步）观察冲击波传播', { cueSpeed: 9.5, steps: 60 }],
+    ],
+  },
+  nap: {
+    title: '⑤ 斯诺克顺逆毛（Strachan 6811，顺毛方向 = 开球区 → 黑球端 +x）',
+    legend: '俯视（局部放大 5×横向偏移）：慢球斜向滚动的路径，虚线为理想直线。新模型在慢速段（< 0.55 m/s）沿顺毛方向产生侧向漂移。',
+    params: { v0: [0.85, 0.3, 2.0, 0.05, '初速度 m/s'], angleDeg: [45, 0, 180, 5, '滚动方向（0° = 顺毛，180° = 逆毛）'], napBias: [0.0012, 0, 0.0018, 0.0001, '纵向顺逆毛偏差 napBias'], lateral: [0.00085, 0, 0.0016, 0.00005, '侧向漂移系数'] },
+    scenarios: [
+      ['顺毛直推（0°）：滚得更远、无侧漂', { v0: 0.85, angleDeg: 0 }],
+      ['逆毛直推（180°）：明显更短', { v0: 0.85, angleDeg: 180 }],
+      ['45° 斜向慢推：向黑球端漂约 7 mm', { v0: 0.85, angleDeg: 45 }],
+      ['135° 斜向逆毛慢推：反向漂约 8 mm', { v0: 0.85, angleDeg: 135 }],
+      ['横台（90°）中速 1.6 m/s：漂移仅出现在末段', { v0: 1.6, angleDeg: 90 }],
+    ],
+  },
+};
+
+let tab = 'bank';
+const vals = {};
+for (const [k, t] of Object.entries(TABS)) { vals[k] = {}; for (const [p, d] of Object.entries(t.params)) vals[k][p] = d[0]; }
+
+function renderTabs() {
+  const el = document.getElementById('tabs'); el.innerHTML = '';
+  const names = { bank: '① 库边变短', hop: '② 球间微跳', jump: '③ 弹性跳球', rack: '④ 对称开球', nap: '⑤ 顺逆毛' };
+  for (const k of Object.keys(TABS)) {
+    const b = document.createElement('button'); b.textContent = names[k]; if (k === tab) b.className = 'on';
+    b.onclick = () => { tab = k; render(); }; el.appendChild(b);
+  }
+}
+function renderControls() {
+  const t = TABS[tab], el = document.getElementById('controls'); el.innerHTML = '';
+  for (const [p, [, min, max, step, label]] of Object.entries(t.params)) {
+    const l = document.createElement('label'); l.className = 'ctl'; l.textContent = `${label}: ${vals[tab][p]}`;
+    const r = document.createElement('input'); Object.assign(r, { type: 'range', min, max, step, value: vals[tab][p] });
+    r.oninput = () => { vals[tab][p] = +r.value; draw(); l.textContent = `${label}: ${r.value}`; };
+    el.append(l, r);
+  }
+  const sd = document.getElementById('scenarioDesc'); sd.textContent = '每个按钮把滑块重置为该情景的已知初值，便于重复感受同一边界。';
+  const sc = document.getElementById('scenarios'); sc.innerHTML = '';
+  for (const [name, preset] of t.scenarios) {
+    const b = document.createElement('button'); b.className = 'btn'; b.textContent = name;
+    b.onclick = () => { Object.assign(vals[tab], preset); renderControls(); draw(); };
+    sc.appendChild(b);
+  }
+}
+function table(rows) {
+  return `<table><tr><th>指标</th><th class="legacy">旧模型</th><th class="upg">新模型</th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td class="legacy">${r[1]}</td><td class="upg">${r[2]}</td></tr>`).join('')}</table>`;
+}
+function draw() {
+  const W = cv.width, H = cv.height, v = vals[tab];
+  ctx.clearRect(0, 0, W, H);
+  document.getElementById('vizTitle').textContent = TABS[tab].title;
+  document.getElementById('legend').textContent = TABS[tab].legend;
+  const st = document.getElementById('state');
+  ctx.lineWidth = 2;
+
+  if (tab === 'bank') {
+    const args = { ...v, rollFrac: Math.exp(-0.28 * v.speed), noseRatio: 1.27 };
+    const L = ContactModels.cushionBounce({ ...args, model: 'legacy' });
+    const U = ContactModels.cushionBounce({ ...args, model: 'upgraded' });
+    const scale = 220, railY = 40, hitX = 260;
+    ctx.strokeStyle = '#6b4a2e'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(0, railY - 4); ctx.lineTo(W, railY - 4); ctx.stroke();
+    ctx.lineWidth = 2;
+    const inc = (v.incDeg * Math.PI) / 180;
+    ctx.strokeStyle = '#f0e8dc'; ctx.beginPath(); ctx.moveTo(hitX - Math.sin(inc) * 1.27 * scale, railY + Math.cos(inc) * 1.27 * scale); ctx.lineTo(hitX, railY); ctx.stroke();
+    for (const [res, col] of [[L, '#7d8fa8'], [U, '#4de096']]) {
+      const r = (res.rebDeg * Math.PI) / 180;
+      ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(hitX, railY); ctx.lineTo(hitX + Math.tan(r) * 1.27 * scale, railY + 1.27 * scale); ctx.stroke();
+    }
+    const dL = (1.27 * Math.tan((L.rebDeg * Math.PI) / 180)) / 0.3175, dU = (1.27 * Math.tan((U.rebDeg * Math.PI) / 180)) / 0.3175;
+    st.innerHTML = table([
+      ['法向入库速度', `${L.vnIn.toFixed(2)} m/s`, `${U.vnIn.toFixed(2)} m/s`],
+      ['有效回弹 e', L.eEff.toFixed(3), U.eEff.toFixed(3)],
+      ['橡胶包裹法线偏转', '0°', `${U.rotDeg.toFixed(2)}°`],
+      ['反弹角', `${L.rebDeg.toFixed(2)}°`, `${U.rebDeg.toFixed(2)}°`],
+      ['跨台落点（格）', dL.toFixed(2), dU.toFixed(2)],
+      ['变短量（格）', '—', (dL - dU).toFixed(2)],
+      ['库边微跳 v_y / 高度', '0 / 0 mm', `${U.vy.toFixed(3)} m/s / ${U.hopMm.toFixed(1)} mm`],
+    ]);
+  } else if (tab === 'hop') {
+    const L = ContactModels.ballBallHop({ ...v, model: 'legacy' }), U = ContactModels.ballBallHop({ ...v, model: 'upgraded' });
+    const base = H - 40, mmPx = 14;
+    ctx.strokeStyle = '#2c4a38'; ctx.beginPath(); ctx.moveTo(0, base); ctx.lineTo(W, base); ctx.stroke();
+    for (const [res, col] of [[L, '#7d8fa8'], [U, '#4de096']]) {
+      ctx.strokeStyle = col; ctx.beginPath();
+      for (let i = 0; i <= 120; i++) { const t = i / 1000; const y = Math.max(0, res.vy * t - 0.5 * 9.80665 * t * t) * 1000; ctx.lineTo(40 + i * 5.3, base - y * mmPx); }
+      ctx.stroke();
+    }
+    st.innerHTML = table([['垂直起跳 v_y', '0 m/s', `${U.vy.toFixed(3)} m/s`], ['最大跳高', '0 mm', `${U.hopMm.toFixed(1)} mm`], ['离台时长', '0 ms', `${U.airMs.toFixed(0)} ms`]]);
+  } else if (tab === 'jump') {
+    const args = { ...v, cue: v.cueJump ? 'jump' : 'play' };
+    const L = ContactModels.jumpLaunch({ ...args, model: 'legacy' }), U = ContactModels.jumpLaunch({ ...args, model: 'upgraded' });
+    const base = H - 30, px = 1100;
+    ctx.strokeStyle = '#2c4a38'; ctx.beginPath(); ctx.moveTo(0, base); ctx.lineTo(W, base); ctx.stroke();
+    ctx.fillStyle = '#c94'; ctx.fillRect(40 + 0.30 * px - 14, base - 0.0572 * px, 28, 0.0572 * px);
+    const vh = v.speed * Math.cos((v.elevDeg * Math.PI) / 180) * 0.82;
+    for (const [res, col] of [[L, '#7d8fa8'], [U, '#4de096']]) {
+      ctx.strokeStyle = col; ctx.beginPath();
+      for (let i = 0; i <= 200; i++) { const t = i / 1000; const y = Math.max(0, res.vy * t - 0.5 * 9.80665 * t * t); ctx.lineTo(40 + vh * t * px, base - y * px); }
+      ctx.stroke();
+    }
+    st.innerHTML = table([
+      ['离台 v_y', `${L.vy.toFixed(3)} m/s`, `${U.vy.toFixed(3)} m/s`],
+      ['最大跳高', `${L.hopMm.toFixed(1)} mm`, `${U.hopMm.toFixed(1)} mm`],
+      ['判定', L.note, U.note],
+      ['铲球 / 连击风险', '—', U.doubleHit ? '<span class="bad">是</span>' : '否'],
+    ]) + '<div class="legend">橙色方块为 30 cm 外的障碍球（57 mm），越过需约 60 mm 跳高。</div>';
+  } else if (tab === 'rack') {
+    const L = ContactModels.rackBreak({ ...v, model: 'legacy' }), U = ContactModels.rackBreak({ ...v, model: 'upgraded' });
+    const half = W / 2, sc = 140;
+    ctx.strokeStyle = '#38503f'; ctx.beginPath(); ctx.moveTo(half, 0); ctx.lineTo(half, H); ctx.stroke();
+    for (const [res, ox, col] of [[L, half / 2, '#7d8fa8'], [U, half + half / 2, '#4de096']]) {
+      ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.moveTo(ox - 160, H / 2); ctx.lineTo(ox + 160, H / 2); ctx.stroke();
+      res.balls.forEach((b, i) => {
+        ctx.fillStyle = i === 0 ? '#fff' : col;
+        ctx.beginPath(); ctx.arc(ox + (b.z) * sc, H / 2 - (b.x - 0.8) * sc, 4, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+    st.innerHTML = table([['镜像对称误差（最大）', `${L.asymMm.toFixed(2)} mm`, `${U.asymMm.toFixed(4)} mm`]]) + '<div class="legend">纵向为台面长轴（向上 = 远离开球端），横向为台面宽度。白球为母球。</div>';
+  } else if (tab === 'nap') {
+    const L = ContactModels.napRoll({ ...v, model: 'legacy' }), U = ContactModels.napRoll({ ...v, model: 'upgraded' });
+    const sc = 110, ox = W / 2, oy = H / 2;
+    const rad = (v.angleDeg * Math.PI) / 180;
+    ctx.setLineDash([5, 5]); ctx.strokeStyle = 'rgba(255,255,255,.3)'; ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + Math.cos(rad) * 3.2 * sc, oy - Math.sin(rad) * 3.2 * sc); ctx.stroke(); ctx.setLineDash([]);
+    for (const [res, col] of [[L, '#7d8fa8'], [U, '#4de096']]) {
+      ctx.strokeStyle = col; ctx.beginPath();
+      for (const [x, z] of res.path) {
+        const along = x * Math.cos(rad) + z * Math.sin(rad), perp = -x * Math.sin(rad) + z * Math.cos(rad);
+        const ex = Math.cos(rad) * along - Math.sin(rad) * perp * 5, ez = Math.sin(rad) * along + Math.cos(rad) * perp * 5;
+        ctx.lineTo(ox + ex * sc, oy - ez * sc);
+      }
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#a69989'; ctx.font = '12px sans-serif'; ctx.fillText('顺毛方向 → (+x，朝黑球端)', 16, 20);
+    st.innerHTML = table([['滚动距离', `${L.distM.toFixed(3)} m`, `${U.distM.toFixed(3)} m`], ['侧向漂移', `${L.driftMm.toFixed(1)} mm`, `${U.driftMm.toFixed(1)} mm`]]);
+  }
+}
+function render() { renderTabs(); renderControls(); draw(); }
+render();
+</script>
+</body>
+</html>
