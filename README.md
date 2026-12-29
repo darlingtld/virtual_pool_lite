@@ -148,3 +148,13 @@ scripts/     # build-mac-app.sh 与 package-dmg.sh 打包脚本
 docs/        # 架构研究、路线图文档与游戏实机截图 (docs/screenshots/)
 tests/       # Vitest 单元测试套件 (8 个测试文件，80+ 项物理/规则/AI/手感/持久化回归用例)
 ```
+
+## Buy Me a Coffee
+
+LeaffishPool (Virtual Pool Lite) 完全免费开源，开发和维护消耗了不少 AI Token。如果你喜欢这款台球游戏，欢迎请作者喝杯咖啡，非常感谢！
+
+LeaffishPool (Virtual Pool Lite) is free and open source, and building it burns through a lot of AI tokens. If you enjoy the game and want to buy me a coffee, you can scan either QR code below. Thank you!
+
+| WeChat Pay · 微信支付 | Alipay · 支付宝 |
+| :---: | :---: |
+| <img src="assets/sponsor/wechat-pay.jpg" alt="WeChat Pay QR Code" height="300"> | <img src="assets/sponsor/alipay.jpg" alt="Alipay QR Code" height="300"> |
